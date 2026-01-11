@@ -34,9 +34,8 @@ function App() {
     setStatus('initializing');
     setVideoTitle('');
 
-    const clientId = Date.now().toString();
-    const BACKEND_URL = 'https://ej-nexstream.onrender.com';
-    const eventSource = new EventSource(`${BACKEND_URL}/events?id=${clientId}`);
+    const clientId = Math.random().toString(36).substring(7);
+    const eventSource = new EventSource(`http://localhost:5000/events?id=${clientId}`);
     
     eventSource.onmessage = (event) => {
       const data = JSON.parse(event.data);
@@ -52,7 +51,7 @@ function App() {
     };
 
     try {
-      const response = await fetch(`${BACKEND_URL}/convert?url=${encodeURIComponent(url)}&id=${clientId}`);
+      const response = await fetch(`http://localhost:5000/convert?url=${encodeURIComponent(url)}&id=${clientId}`);
       
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
@@ -122,7 +121,7 @@ function App() {
             initial={{ scale: 0.9 }}
             animate={{ scale: 1 }}
             transition={{ type: "spring", stiffness: 200, damping: 10 }}
-            className="flex justify-center mb-6"
+            className="flex justify-center mb-4"
           >
              {/* Logo Section */}
             <img src={mobileLogo} alt="Logo" className="block md:hidden h-16 object-contain" />
@@ -132,10 +131,11 @@ function App() {
             initial={{ scale: 0.9 }}
             animate={{ scale: 1 }}
             transition={{ type: "spring", stiffness: 200, damping: 10 }}
-            className="font-extrabold text-4xl mb-2 bg-gradient-to-r from-white to-slate-400 bg-clip-text text-transparent tracking-tight md:hidden"
+            className="font-extrabold text-4xl sm:text-6xl mb-2 bg-gradient-to-r from-white to-slate-400 bg-clip-text text-transparent tracking-tight"
           >
-            Tube(2)mp4
+            NexStream
           </motion.h1>
+          <p className="text-slate-400 text-lg font-light">Ultra-HD YouTube to MP4 Converter</p>
         </div>
         
         <form onSubmit={handleDownload} className="relative z-10">
