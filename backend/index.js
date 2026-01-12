@@ -49,6 +49,12 @@ if (!fs.existsSync(TEMP_DIR)) {
     fs.mkdirSync(TEMP_DIR);
 }
 
+// Ensure yt-dlp cache directory exists
+const CACHE_DIR = path.join(TEMP_DIR, 'yt-dlp-cache');
+if (!fs.existsSync(CACHE_DIR)) {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+}
+
 // Store active SSE connections
 const clients = new Map();
 
@@ -84,23 +90,17 @@ app.get('/info', async (req, res) => {
     const cookiesPath = await downloadCookies();
     const cookieArgs = cookiesPath ? ['--cookies', cookiesPath] : [];
 
-    // Ensure yt-dlp cache directory exists
-    const CACHE_DIR = path.join(__dirname, 'temp', 'yt-dlp-cache');
-    if (!fs.existsSync(CACHE_DIR)) {
-        fs.mkdirSync(CACHE_DIR, { recursive: true });
-    }
-
     const infoProcess = spawn('yt-dlp', [
         ...cookieArgs,
         '--dump-json',
         '--no-playlist',
-        '--extractor-args', 'youtube:player_client=web,mweb',
+        '--js-runtimes', 'node',
         '--remote-components', 'ejs:github',
+        '--cache-dir', CACHE_DIR,
         videoURL
-    ], { 
-        env: { ...process.env } 
+    ], {
+        env: { ...process.env }
     });
-
     let infoData = '';
     let infoError = '';
 
@@ -233,20 +233,24 @@ app.get('/convert', async (req, res) => {
                 '--audio-format', 'mp3',
                 '--no-playlist',
                 '--extractor-args', 'youtube:player_client=web,mweb',
-                '--js-runtimes', 'deno',
+                '--js-runtimes', 'node',
+                '--cache-dir', CACHE_DIR,
                 '-o', tempFilePath,
                 videoURL
             ];
         } else {
             // For high quality video, we must merge video + best audio
+            // We use -f to pick the specific ID, and -S to ensure best merging decisions
             const fArg = formatId ? `${formatId}+bestaudio/best` : 'bestvideo+bestaudio/best';
             args = [
                 ...cookieArgs,
                 '-f', fArg,
+                '-S', 'res,vcodec:vp9',
                 '--merge-output-format', 'mp4',
                 '--no-playlist',
+                '--js-runtimes', 'node',
+                '--cache-dir', CACHE_DIR,
                 '--extractor-args', 'youtube:player_client=web,mweb',
-                '--js-runtimes', 'deno',
                 '-o', tempFilePath,
                 videoURL
             ];
@@ -254,12 +258,17 @@ app.get('/convert', async (req, res) => {
 
         if (clientId) sendEvent(clientId, { status: 'downloading', progress: 0 });
 
+        console.log(`[Execute] yt-dlp ${args.join(' ')}`);
+
         const videoProcess = spawn('yt-dlp', args, {
-            env: { ...process.env, PATH: process.env.PATH + ':/data/data/com.termux/files/usr/bin' }
+            env: { ...process.env }
         });
 
         videoProcess.stderr.on('data', (data) => {
             const output = data.toString();
+            // Log raw stderr to console for Render logs
+            console.log(`[yt-dlp] ${output.trim()}`);
+            
             const match = output.match(/download]\s+(\d+\.\d+)%/);
             if (match && clientId) {
                 const progress = parseFloat(match[1]);
@@ -307,6 +316,15 @@ const server = app.listen(PORT, () => {
     const versionProcess = spawn('yt-dlp', ['--version']);
     versionProcess.stdout.on('data', (data) => {
         console.log(`yt-dlp version: ${data.toString().trim()}`);
+    });
+
+    // Log FFmpeg version
+    const ffmpegProcess = spawn('ffmpeg', ['-version']);
+    ffmpegProcess.stdout.on('data', (data) => {
+        console.log(`FFmpeg status: ${data.toString().split('\n')[0]}`);
+    });
+    ffmpegProcess.on('error', (err) => {
+        console.error('FFmpeg NOT FOUND! 4K merging will fail.');
     });
 });
 
