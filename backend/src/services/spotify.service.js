@@ -1,96 +1,77 @@
 const { spawn, exec } = require('child_process');
-const { GoogleGenerativeAI } = require('@google/generative-ai');
+const { GoogleGenAI } = require('@google/genai');
 const { getDetails } = require('spotify-url-info')(fetch);
 
-// Initialize Gemini AI
-const genAI = process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'YOUR_GEMINI_API_KEY_HERE' 
-    ? new GoogleGenerativeAI(process.env.GEMINI_API_KEY) 
+// 2026 Standard Initialization
+const client = process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'YOUR_GEMINI_API_KEY_HERE' 
+    ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) 
     : null;
 
-// Simple in-memory cache to save Gemini quota
 const aiCache = new Map();
 
-/**
- * Helper to fetch an image and convert to base64 for Gemini
- */
-async function getBase64Image(url) {
-    try {
-        const response = await fetch(url);
-        const buffer = await response.arrayBuffer();
-        return Buffer.from(buffer).toString('base64');
-    } catch (e) {
-        return null;
-    }
-}
+// Circuit Breaker for Quota Limits
+let isGemini3Blocked = false;
+let gemini3BlockTime = 0;
+const BLOCK_DURATION = 60 * 60 * 1000; // 1 hour
 
 async function refineSearchWithAI(metadata) {
-    if (!genAI) return { query: null, confidence: 0 };
+    if (!client) return { query: null, confidence: 0 };
     
-    const { title, artist, album, year, isrc, duration, imageUrl } = metadata;
+    const { title, artist, album, year, isrc, duration } = metadata;
     const cacheKey = `${title}-${artist}`.toLowerCase();
     
-    // Check cache first to save tokens
-    if (aiCache.has(cacheKey)) {
-        console.log(`[AI] Using Cache for: ${title}`);
-        return aiCache.get(cacheKey);
-    }
+    if (aiCache.has(cacheKey)) return aiCache.get(cacheKey);
 
-    const modelsToTry = ["gemini-3-flash-preview", "gemini-3-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
+    // Smart Model Selection based on Circuit Breaker
+    let modelsToTry = ["gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-2.0-flash-latest"];
+    
+    if (isGemini3Blocked && (Date.now() - gemini3BlockTime < BLOCK_DURATION)) {
+        modelsToTry = ["gemini-2.5-flash-lite", "gemini-2.0-flash-latest"];
+    } else {
+        isGemini3Blocked = false; // Reset if time passed
+    }
     
     for (const modelName of modelsToTry) {
         try {
-            const model = genAI.getGenerativeModel({ model: modelName });
-            
-            const promptParts = [
-                `Act as a high-end music archivist. I need to find the 100% correct YouTube video for this Spotify track.
-                
-                DATA PROVIDED:
-                - Title: "${title}"
-                - Artist: "${artist}"
-                - Album: "${album}"
-                - Release Year: "${year}"
-                - ISRC: "${isrc}"
-                - Duration: ${Math.round(duration / 1000)} seconds`,
-                
-                "TASK:",
-                "1. Analyze the metadata.",
-                "2. Create the perfect YouTube search query for the OFFICIAL high-quality studio audio.",
-                "3. Provide a Confidence Score (0-100%) for this match.",
-                "4. Return ONLY a JSON object with keys 'query' and 'confidence'. No other text."
-            ];
+            const promptText = `Act as a high-end music archivist.
+                DATA: Title: "${title}", Artist: "${artist}", Album: "${album}", Year: "${year}", ISRC: "${isrc || 'N/A'}", Duration: ${Math.round(duration / 1000)}s
+                TASK:
+                1. Identify the official ISRC if missing.
+                2. Create a YouTube query that finds the LICENSED studio audio.
+                3. Append the word "Topic" to the query.
+                RETURN JSON ONLY: {"query": "Artist Title ISRC Topic", "confidence": 100, "found_isrc": "..."}`;
 
-            const contents = [{
-                role: 'user',
-                parts: [ { text: promptParts.join('\n') } ]
-            }];
+            const response = await client.models.generateContent({
+                model: modelName,
+                contents: [{ role: 'user', parts: [{ text: promptText }] }]
+            });
 
-            const result = await model.generateContent({ contents });
-            const response = await result.response;
-            const text = response.text().trim().replace(/```json|```/g, '');
+            const responseText = response.text || (typeof response.text === 'function' ? response.text() : '');
+            if (!responseText) throw new Error('Empty AI response');
+
+            const text = responseText.trim().replace(/```json|```/g, '');
             const parsed = JSON.parse(text);
-            
-            console.log(`[AI] Model: ${modelName} | Confidence: ${parsed.confidence}%`);
-            console.log(`[AI] Optimized Query: "${parsed.query}"`);
             
             aiCache.set(cacheKey, parsed);
             return parsed;
         } catch (error) {
-            console.warn(`[AI] Model ${modelName} failed: ${error.message}`);
+            if (error.message.includes('429') && modelName.includes('gemini-3')) {
+                isGemini3Blocked = true;
+                gemini3BlockTime = Date.now();
+                console.warn('[AI] Gemini 3 quota hit. Switching to lite models.');
+            }
         }
     }
     return { query: null, confidence: 0 };
 }
 
-async function resolveSpotifyToYoutube(videoURL, cookieArgs = []) {
+async function resolveSpotifyToYoutube(videoURL, cookieArgs = [], onProgress = () => {}) {
     if (!videoURL.includes('spotify.com')) return { targetUrl: videoURL };
 
     try {
-        console.log('[Spotify] Deep-scanning metadata: ' + videoURL);
+        onProgress('getting_metadata', 10);
         const details = await getDetails(videoURL);
-        
-        if (!details || !details.preview) {
-            throw new Error('Could not fetch Spotify details');
-        }
+        if (!details || !details.preview) throw new Error('Spotify metadata fetch failed');
 
         const metadata = {
             title: details.preview.title,
@@ -102,55 +83,64 @@ async function resolveSpotifyToYoutube(videoURL, cookieArgs = []) {
             isrc: details.isrc || details.preview.isrc || ''
         };
 
-        if (!metadata.isrc && details.tracks && details.tracks[0]) {
-            metadata.isrc = details.tracks[0].isrc || '';
-        }
+        // PARALLEL EXECUTION: Start AI and Raw Search together for speed
+        onProgress('ai_matching', 20);
+        const aiPromise = refineSearchWithAI(metadata);
         
-        console.log(`[Spotify] Found: "${metadata.title}" by "${metadata.artist}" (${metadata.year})`);
+        // Start a raw search immediately as a "Backup/Speed" option
+        const rawQuery = `${metadata.title} ${metadata.artist} official studio audio topic`;
+        const rawSearchPromise = searchOnYoutube(rawQuery, cookieArgs, metadata.duration);
 
-        const aiResult = await refineSearchWithAI(metadata);
+        // We wait for both, but we prioritize the AI if it's fast enough
+        const [aiResult, rawUrl] = await Promise.all([aiPromise, rawSearchPromise]);
         
-        let searchQuery = aiResult.query;
-        if (!searchQuery) {
-            // HIGH-ACCURACY FALLBACK
-            searchQuery = `${metadata.title} ${metadata.artist} official studio audio topic`.trim();
-            console.log(`[Spotify] Resolved (Smart Fallback): "${searchQuery}"`);
-        } else {
-            console.log(`[Spotify] Resolved (AI Accuracy: ${aiResult.confidence}%): "${searchQuery}"`);
+        onProgress('searching_youtube', 50);
+        
+        // If AI found something better/specific (like ISRC), use it
+        let finalUrl = null;
+        if (aiResult && aiResult.query) {
+            console.log(`[AI] Checking refined query accuracy...`);
+            finalUrl = await searchOnYoutube(aiResult.query, cookieArgs, metadata.duration);
         }
 
-        const finalUrl = await searchOnYoutube(searchQuery, cookieArgs);
-        
+        // Ultimate Fallback to the raw search we already did
+        finalUrl = finalUrl || rawUrl;
+
+        if (!finalUrl) throw new Error('Could not find matching video.');
+
         return {
-            targetUrl: finalUrl || videoURL,
+            targetUrl: finalUrl,
             title: metadata.title,
             artist: metadata.artist,
             album: metadata.album,
             imageUrl: metadata.imageUrl,
-            isrc: metadata.isrc,
-            year: metadata.year
+            isrc: metadata.isrc || (aiResult ? aiResult.found_isrc : ''),
+            year: metadata.year,
+            duration: metadata.duration
         };
         
     } catch (err) {
-        console.error('[Spotify] Deep resolution failed:', err.message);
-        const trackId = videoURL.split('/track/')[1]?.split('?')[0];
-        const fallback = trackId ? await searchOnYoutube(`spotify track ${trackId} official audio`, cookieArgs) : videoURL;
-        return { targetUrl: fallback, title: 'Spotify Track', artist: '' };
+        console.error('[Spotify] Resolution failed:', err.message);
+        throw err;
     }
 }
 
-async function searchOnYoutube(query, cookieArgs) {
+async function searchOnYoutube(query, cookieArgs, targetDurationMs = 0) {
     const cleanQuery = query.replace(/on Spotify/g, '').replace(/-/g, ' ').trim();
-    console.log(`[Spotify] YouTube Search: "${cleanQuery}"`);
+    
+    // Duration Filter (±15s)
+    const matchFilter = targetDurationMs > 0 
+        ? `--match-filter "duration > ${Math.round(targetDurationMs / 1000) - 15} & duration < ${Math.round(targetDurationMs / 1000) + 15}"`
+        : "";
 
     const searchProcess = spawn('yt-dlp', [
         ...cookieArgs,
         '--get-id',
         '--ignore-config',
-        '--js-runtimes', 'deno',
         '--js-runtimes', 'node',
-        `ytsearch1:${cleanQuery} music`
-    ]);
+        ...matchFilter.split(' '),
+        `ytsearch1:${cleanQuery}`
+    ].filter(arg => arg !== ""));
     
     let youtubeId = '';
     await new Promise((resolve) => {
@@ -159,9 +149,7 @@ async function searchOnYoutube(query, cookieArgs) {
     });
 
     if (youtubeId.trim()) {
-        const finalUrl = `https://www.youtube.com/watch?v=${youtubeId.trim().split('\n')[0]}`;
-        console.log(`[Spotify] Converted: ${finalUrl}`);
-        return finalUrl;
+        return `https://www.youtube.com/watch?v=${youtubeId.trim().split('\n')[0]}`;
     }
     return null;
 }

@@ -6,14 +6,11 @@ const https = require('https');
 const COMMON_ARGS = [
     '--ignore-config',
     '--no-playlist',
-    '--js-runtimes', 'deno',
     '--js-runtimes', 'node',
     '--force-ipv4',
     '--no-check-certificates',
     '--socket-timeout', '30',
     '--retries', '3',
-    '--add-header', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-    '--add-header', 'Accept-Language: en-US,en;q=0.5',
 ];
 
 const CACHE_DIR = path.join(__dirname, '../../temp/yt-dlp-cache');
@@ -37,19 +34,17 @@ async function downloadImage(url, dest) {
 
 async function getVideoInfo(url, cookieArgs = []) {
     return new Promise((resolve, reject) => {
-        // web_creator and tv are currently the best for high-res formats without tokens
         const clientArg = 'youtube:player_client=web_creator,tv';
-
         const args = [
             ...cookieArgs,
             '--dump-json',
             ...COMMON_ARGS,
             '--extractor-args', `${clientArg}`,
             '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+            '--remote-components', 'ejs:npm',
             '--cache-dir', CACHE_DIR,
             url
         ];
-        
         const infoProcess = spawn('yt-dlp', args);
         let infoData = '';
         let infoError = '';
@@ -63,8 +58,7 @@ async function getVideoInfo(url, cookieArgs = []) {
 }
 
 function spawnDownload(url, options, cookieArgs = []) {
-    const { format, formatId, tempFilePath } = options;
-    // CRITICAL: Must match info fetching to find the same formats
+    const { format, formatId, tempFilePath, metadata } = options;
     const clientArg = 'youtube:player_client=web_creator,tv';
 
     const baseArgs = [
@@ -76,22 +70,23 @@ function spawnDownload(url, options, cookieArgs = []) {
         '--newline',
         '--progress',
         '-o', tempFilePath,
-        url
     ];
+
+    // Add match-filter if duration is provided (SpotDL style accuracy)
+    if (metadata && metadata.duration) {
+        const durSec = Math.round(metadata.duration / 1000);
+        baseArgs.push('--match-filter', `duration > ${durSec - 15} & duration < ${durSec + 15}`);
+    }
+
+    baseArgs.push(url);
 
     let args = [];
     if (format === 'mp3') {
         const fId = formatId ? `${formatId}/bestaudio/best` : 'bestaudio/best';
         args = ['-f', fId, '--extract-audio', '--audio-format', 'mp3', ...baseArgs];
     } else {
-        // For video, we use the specific formatId and ensure it merges with best audio
         const fArg = formatId ? `${formatId}+bestaudio/best` : 'bestvideo+bestaudio/best';
-        args = [
-            '-f', fArg,
-            // If it's a high-res VP9/AV1 format, we need to merge correctly
-            '--merge-output-format', 'mp4',
-            ...baseArgs
-        ];
+        args = ['-f', fArg, '-S', 'res,vcodec:vp9', '--merge-output-format', 'mp4', ...baseArgs];
     }
 
     console.log(`[Execute Download] yt-dlp ${args.join(' ')}`);
@@ -102,15 +97,13 @@ async function injectMetadata(filePath, metadata) {
     return new Promise((resolve) => {
         const ext = path.extname(filePath);
         const tempOut = filePath.replace(ext, `_tagged${ext}`);
-        
-        // Use separate map flags for video vs audio
-        const isVideo = ext === '.mp4';
         const ffmpegArgs = ['-y', '-i', filePath];
         
         if (metadata.coverFile && fs.existsSync(metadata.coverFile)) {
             ffmpegArgs.push('-i', metadata.coverFile);
         }
 
+        const isVideo = ext === '.mp4';
         if (isVideo) {
             ffmpegArgs.push('-map', '0:v', '-map', '0:a');
         } else {
@@ -118,8 +111,8 @@ async function injectMetadata(filePath, metadata) {
         }
 
         if (metadata.coverFile && fs.existsSync(metadata.coverFile)) {
-            const mapIdx = isVideo ? '2:0' : '1:0';
-            ffmpegArgs.push('-map', mapIdx, '-disposition:v:0', 'attached_pic');
+            // Map the image input. For video, it becomes a second stream.
+            ffmpegArgs.push('-map', '1:0', '-disposition:v:1', 'attached_pic');
         }
 
         if (metadata.title) ffmpegArgs.push('-metadata', `title=${metadata.title}`);
@@ -127,8 +120,10 @@ async function injectMetadata(filePath, metadata) {
         if (metadata.album) ffmpegArgs.push('-metadata', `album=${metadata.album}`);
         if (metadata.year && metadata.year !== 'Unknown') ffmpegArgs.push('-metadata', `date=${metadata.year}`);
 
+        // CRITICAL: Use -c copy to avoid re-encoding. This fixes the "stuck" finalizing issue.
         ffmpegArgs.push('-c', 'copy', tempOut);
         
+        console.log(`[FFmpeg] Finalizing with instant copy...`);
         const ff = spawn('ffmpeg', ffmpegArgs);
         ff.on('close', (code) => {
             if (code === 0 && fs.existsSync(tempOut)) {
