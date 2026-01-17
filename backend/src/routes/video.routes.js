@@ -5,7 +5,7 @@ const fs = require('fs');
 const { downloadCookies } = require('../utils/cookie.util');
 const { addClient, removeClient, sendEvent } = require('../utils/sse.util');
 const { resolveSpotifyToYoutube } = require('../services/spotify.service');
-const { getVideoInfo, spawnDownload, downloadImage, injectMetadata } = require('../services/ytdlp.service');
+const { getVideoInfo, spawnDownload, downloadImage, injectMetadata, downloadImageToBuffer } = require('../services/ytdlp.service');
 
 const TEMP_DIR = path.join(__dirname, '../../temp');
 
@@ -67,14 +67,27 @@ router.get('/info', async (req, res) => {
                     const m = f.resolution.match(/(\d+)p/i) || f.resolution.match(/x(\d+)/);
                     if (m) h = parseInt(m[1]);
                 }
-                let q = f.format_note || f.resolution || (h ? `${h}p` : '');
+                
+                // FIXED: Prioritize resolution (e.g. 720p) over generic "DASH video" notes
+                let q = h ? `${h}p` : '';
+                if (!q) {
+                    q = f.format_note || f.resolution || 'Unknown';
+                }
+                
                 if (/^\d+$/.test(q)) q += 'p';
-                if (!q) q = h ? `${h}p` : 'Unknown';
+                if (!q) q = 'Unknown';
+
+                // ESTIMATE SIZE: If size is missing, calculate from bitrate (tbr) and duration
+                let size = f.filesize || f.filesize_approx;
+                if (!size && f.tbr && info.duration) {
+                    size = Math.floor((f.tbr * 1000 * info.duration) / 8);
+                }
+
                 return {
                     format_id: f.format_id,
                     extension: f.ext,
                     quality: q,
-                    filesize: f.filesize || f.filesize_approx,
+                    filesize: size,
                     fps: f.fps,
                     height: h,
                     vcodec: f.vcodec
@@ -128,12 +141,45 @@ router.get('/info', async (req, res) => {
                 return acc;
             }, []);
 
+        // SMART FALLBACKS for Instagram/Facebook
+        let finalTitle = info.title;
+        if (!finalTitle || finalTitle.startsWith('Video by') || finalTitle.startsWith('Reel by') || finalTitle.toLowerCase() === 'instagram') {
+             if (info.description) {
+                 finalTitle = info.description.split('\n')[0].substring(0, 60).trim(); // Use caption
+             } else {
+                 finalTitle = `Video_${Date.now()}`;
+             }
+        }
+
+        let finalThumbnail = info.thumbnail;
+        if (!finalThumbnail && info.thumbnails && info.thumbnails.length > 0) {
+            // Find biggest width
+            const best = info.thumbnails.reduce((prev, current) => {
+                return (prev.width || 0) > (current.width || 0) ? prev : current;
+            });
+            finalThumbnail = best.url;
+        }
+
+        // PROXY: If Instagram/Facebook, proxy the image to base64 to avoid 403/CORs
+        if (finalThumbnail && (videoURL.includes('instagram.com') || videoURL.includes('facebook.com'))) {
+            try {
+                const imgBuffer = await downloadImageToBuffer(finalThumbnail);
+                const base64Img = imgBuffer.toString('base64');
+                finalThumbnail = `data:image/jpeg;base64,${base64Img}`;
+                console.log('[Proxy] Successfully converted thumbnail to Base64');
+            } catch (proxyErr) {
+                console.warn('[Proxy] Failed to proxy thumbnail:', proxyErr.message);
+            }
+        }
+
+        console.log(`[Info] Title: "${finalTitle}" | Cover: ${finalThumbnail ? 'Found' : 'Missing'}`);
+
         res.json({
-            title: isSpotify ? spotifyData.title : info.title,
+            title: isSpotify ? spotifyData.title : finalTitle,
             artist: isSpotify ? spotifyData.artist : (info.uploader || ''),
             album: isSpotify ? spotifyData.album : '',
-            cover: isSpotify ? spotifyData.imageUrl : info.thumbnail,
-            thumbnail: isSpotify ? spotifyData.imageUrl : info.thumbnail,
+            cover: isSpotify ? spotifyData.imageUrl : finalThumbnail,
+            thumbnail: isSpotify ? spotifyData.imageUrl : finalThumbnail,
             duration: info.duration,
             formats: uniqueFormats,
             audioFormats: audioFormats,
@@ -145,20 +191,23 @@ router.get('/info', async (req, res) => {
     }
 });
 
-router.get('/convert', async (req, res) => {
-    let videoURL = req.query.url;
-    const clientId = req.query.id || Date.now().toString();
-    const format = req.query.format === 'mp3' ? 'mp3' : 'mp4';
-    const formatId = req.query.formatId;
-    const title = req.query.title || 'video';
+router.all('/convert', async (req, res) => {
+    // Merge query and body to support both GET and POST
+    const data = { ...req.query, ...req.body };
+
+    let videoURL = data.url;
+    const clientId = data.id || Date.now().toString();
+    const format = data.format === 'mp3' ? 'mp3' : 'mp4';
+    const formatId = data.formatId;
+    const title = data.title || 'video';
     
     // Extract Spotify Metadata if present
     const spotifyMetadata = {
-        title: req.query.title,
-        artist: req.query.artist,
-        album: req.query.album,
-        imageUrl: req.query.imageUrl,
-        year: req.query.year
+        title: data.title,
+        artist: data.artist,
+        album: data.album,
+        imageUrl: data.imageUrl,
+        year: data.year
     };
 
     if (!videoURL) return res.status(400).json({ error: 'No URL provided' });
@@ -168,9 +217,14 @@ router.get('/convert', async (req, res) => {
 
     if (clientId) sendEvent(clientId, { status: 'initializing', progress: 10 });
     
-    // Resolve URL (Gemini 3 will handle this)
-    const spotifyData = videoURL.includes('spotify.com') ? await resolveSpotifyToYoutube(videoURL, cookieArgs) : null;
-    const targetURL = spotifyData ? spotifyData.targetUrl : videoURL;
+    let targetURL = data.targetUrl;
+    let spotifyData = null;
+
+    if (!targetURL) {
+        // Resolve URL (Gemini 3 will handle this)
+        spotifyData = videoURL.includes('spotify.com') ? await resolveSpotifyToYoutube(videoURL, cookieArgs) : null;
+        targetURL = spotifyData ? spotifyData.targetUrl : videoURL;
+    }
     
     const finalMetadata = spotifyData ? {
         title: spotifyData.title,
@@ -179,7 +233,7 @@ router.get('/convert', async (req, res) => {
         imageUrl: spotifyData.imageUrl,
         year: spotifyData.year,
         duration: spotifyData.duration
-    } : { ...spotifyMetadata, duration: req.query.duration };
+    } : { ...spotifyMetadata, duration: data.duration };
 
     console.log(`[Convert] Target URL: ${targetURL}`);
     if (clientId) sendEvent(clientId, { status: 'initializing', progress: 90 });
@@ -197,9 +251,19 @@ router.get('/convert', async (req, res) => {
         let finalCoverPath = null;
         if (finalMetadata.imageUrl) {
             try {
-                finalCoverPath = await downloadImage(finalMetadata.imageUrl, coverPath);
+                if (finalMetadata.imageUrl.startsWith('data:image')) {
+                    // Handle Base64 Image
+                    const base64Data = finalMetadata.imageUrl.replace(/^data:image\/\w+;base64,/, "");
+                    const buf = Buffer.from(base64Data, 'base64');
+                    fs.writeFileSync(coverPath, buf);
+                    finalCoverPath = coverPath;
+                    console.log('[Convert] Saved Base64 cover to disk');
+                } else {
+                    // Handle URL Download
+                    finalCoverPath = await downloadImage(finalMetadata.imageUrl, coverPath);
+                }
             } catch (e) {
-                console.warn('[Metadata] Cover download failed:', e.message);
+                console.warn('[Metadata] Cover download/save failed:', e.message);
             }
         }
 
