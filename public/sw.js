@@ -1,8 +1,8 @@
-const CACHE_NAME = 'nexstream-v2';
+const CACHE_NAME = 'nexstream-v3';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
-  '/meow.png',
+  '/logo.png',
   '/pwa-icon.png',
   '/manifest.json'
 ];
