@@ -38,9 +38,9 @@ async function downloadImage(url, dest) {
 
 async function getVideoInfo(url, cookieArgs = []) {
     return new Promise((resolve, reject) => {
-        // android_vr and web_safari are currently most reliable for high quality without PO Token.
-        // tv is added as backup but may have DRM.
-        const clientArg = 'youtube:player_client=android_vr,web_safari,tv';
+        // web_safari and android_vr are currently most reliable for high quality without PO Token.
+        // we put web_safari first because it supports cookies, preventing warnings.
+        const clientArg = 'youtube:player_client=web_safari,android_vr,tv';
         const args = [
             ...cookieArgs,
             '--dump-json',
@@ -65,8 +65,8 @@ async function getVideoInfo(url, cookieArgs = []) {
 function spawnDownload(url, options, cookieArgs = []) {
     const { format, formatId, tempFilePath } = options;
     
-    // android_vr and web_safari are currently most reliable for high quality without PO Token.
-    const clientArg = 'youtube:player_client=android_vr,web_safari,tv';
+    // web_safari and android_vr are currently most reliable for high quality without PO Token.
+    const clientArg = 'youtube:player_client=web_safari,android_vr,tv';
 
     const baseArgs = [
         ...cookieArgs,
@@ -81,11 +81,19 @@ function spawnDownload(url, options, cookieArgs = []) {
     ];
 
     let args = [];
-    if (format === 'mp3') {
-        const fId = formatId ? `${formatId}/bestaudio/best` : 'bestaudio/best';
-        // Optimization: Use --postprocessor-args to ensure fast copy if possible, 
-        // though mp3 usually requires re-encoding. 
-        args = ['-f', fId, '--extract-audio', '--audio-format', 'mp3', ...baseArgs];
+    if (format === 'mp3' || format === 'm4a') {
+        // If user specifically asked for m4a, or we are in audio mode:
+        // Try to get best m4a (AAC) directly.
+        // -f "bestaudio[ext=m4a]/bestaudio"
+        const fId = formatId || 'bestaudio[ext=m4a]/bestaudio';
+        
+        if (format === 'm4a') {
+            // Direct copy, no extraction/re-encoding
+            args = ['-f', fId, ...baseArgs];
+        } else {
+            // Traditional MP3 extraction (re-encoding)
+            args = ['-f', fId, '--extract-audio', '--audio-format', 'mp3', ...baseArgs];
+        }
     } else {
         const fArg = formatId ? `${formatId}+bestaudio/best` : 'bestvideo+bestaudio/best';
         // CRITICAL: Use --merge-output-format and ensure no re-encoding
@@ -159,4 +167,12 @@ async function downloadImageToBuffer(url) {
     });
 }
 
-module.exports = { getVideoInfo, spawnDownload, downloadImage, injectMetadata, downloadImageToBuffer };
+module.exports = { 
+    getVideoInfo, 
+    spawnDownload, 
+    downloadImage, 
+    injectMetadata, 
+    downloadImageToBuffer,
+    COMMON_ARGS,
+    CACHE_DIR
+};
