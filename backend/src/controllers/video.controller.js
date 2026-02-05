@@ -22,6 +22,7 @@ exports.streamEvents = (req, res) => {
 };
 
 exports.getVideoInformation = async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const videoURL = req.query.url;
   const clientId = req.query.id;
   if (!videoURL) return res.status(400).json({ error: 'No URL provided' });
@@ -34,6 +35,8 @@ exports.getVideoInformation = async (req, res) => {
   const cookieArgs = cookiesPath ? ['--cookies', cookiesPath] : [];
 
   const isSpotify = videoURL.includes('spotify.com');
+  // Use YouTube Music for Spotify links, YouTube for standard video links
+  const serviceName = isSpotify ? 'YouTube Music' : 'YouTube';
 
   // 1. Resolve Target URL (Spotify -> YouTube or Direct)
   let targetURL = videoURL;
@@ -47,6 +50,11 @@ exports.getVideoInformation = async (req, res) => {
       }
     });
     targetURL = spotifyData.targetUrl;
+  } else {
+    // YouTube Direct path - add more granular logs for feel
+    if (clientId) sendEvent(clientId, { status: 'fetching_info', progress: 20, subStatus: 'Extracting Video Metadata...' });
+    if (clientId) sendEvent(clientId, { status: 'fetching_info', progress: 40, subStatus: 'Analyzing Server-Side Signatures...' });
+    if (clientId) sendEvent(clientId, { status: 'fetching_info', progress: 60, subStatus: 'Verifying Stream Handshake...' });
   }
 
   console.log(`[Info] Target URL: ${targetURL}`);
@@ -98,6 +106,7 @@ exports.getVideoInformation = async (req, res) => {
 };
 
 exports.convertVideo = async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const data = { ...req.query, ...req.body };
   const { url: videoURL, id: clientId = Date.now().toString(), format = 'mp4', formatId } = data;
   const title = data.title || 'video';

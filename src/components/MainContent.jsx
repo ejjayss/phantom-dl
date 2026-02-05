@@ -24,25 +24,49 @@ const MainContent = () => {
   const [targetProgress, setTargetProgress] = useState(0);
   const [status, setStatus] = useState('');
   const [subStatus, setSubStatus] = useState('');
+  const [pendingSubStatuses, setPendingSubStatuses] = useState([]);
   const [videoTitle, setVideoTitle] = useState('');
   const [selectedFormat, setSelectedFormat] = useState('mp4');
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [videoData, setVideoData] = useState(null);
   const titleRef = useRef('');
 
+  // Sub-status Buffer Logic: Ensures technical messages are readable (Minimum 750ms)
+  useEffect(() => {
+    if (pendingSubStatuses.length > 0) {
+      const nextStatus = pendingSubStatuses[0];
+      
+      // If it's real-time data, update immediately
+      if (nextStatus.startsWith('RECEIVING DATA:')) {
+        setSubStatus(nextStatus);
+        setPendingSubStatuses(prev => prev.slice(1));
+        return;
+      }
+
+      // For technical steps, show them one by one with a delay
+      const timer = setTimeout(() => {
+        setSubStatus(nextStatus);
+        setPendingSubStatuses(prev => prev.slice(1));
+      }, 750);
+
+      return () => clearTimeout(timer);
+    }
+  }, [pendingSubStatuses, subStatus]);
+
   // Smooth Interpolator: Glides 'progress' towards 'targetProgress'
   useEffect(() => {
     let interval;
     if (loading || status === 'completed') {
+      // 60 FPS update for buttery smooth movement
       interval = setInterval(() => {
         setProgress(prev => {
           if (prev >= targetProgress) return prev;
-          // Smooth glide: move 5% of the distance each tick, or at least 0.1%
           const diff = targetProgress - prev;
-          const step = Math.max(diff * 0.1, 0.1);
+          // Fluid step: move faster when far, but always maintain a smooth minimum
+          const step = diff > 1 ? diff * 0.08 : 0.05;
           return Math.min(prev + step, targetProgress);
         });
-      }, 50);
+      }, 16);
     }
     return () => clearInterval(interval);
   }, [loading, targetProgress, status]);
@@ -51,21 +75,22 @@ const MainContent = () => {
   useEffect(() => {
     let interval;
     if (status === 'fetching_info') {
+      // Higher frequency simulation for a more continuous glide
       interval = setInterval(() => {
         setTargetProgress(prev => {
           if (prev >= 90) return prev;
           const increment =
-            prev < 50 ? Math.random() * 2 + 0.5 : Math.random() * 0.5 + 0.1;
+            prev < 50 ? Math.random() * 0.6 + 0.2 : Math.random() * 0.2 + 0.05;
           return Math.min(prev + increment, 90);
         });
-      }, 150);
+      }, 50);
     } else if (status === 'initializing') {
       interval = setInterval(() => {
         setTargetProgress(prev => {
           if (prev >= 20) return prev;
-          return Math.min(prev + 0.5, 20);
+          return Math.min(prev + 0.2, 20);
         });
-      }, 200);
+      }, 80);
     }
     return () => clearInterval(interval);
   }, [status]);
@@ -86,7 +111,8 @@ const MainContent = () => {
     setLoading(true);
     setError('');
     setStatus('fetching_info');
-    setSubStatus('Connecting to API network...');
+    setPendingSubStatuses(['Connecting to API network...']);
+    setSubStatus('');
     setProgress(0);
     setTargetProgress(1);
 
@@ -105,7 +131,9 @@ const MainContent = () => {
       try {
         const data = JSON.parse(event.data);
         if (data.status) setStatus(data.status);
-        if (data.subStatus) setSubStatus(data.subStatus);
+        if (data.subStatus) {
+          setPendingSubStatuses(prev => [...prev, data.subStatus]);
+        }
         if (data.progress !== undefined) {
           setTargetProgress(prev => Math.max(prev, data.progress));
         }
@@ -161,7 +189,8 @@ const MainContent = () => {
     setProgress(0);
     setTargetProgress(1);
     setStatus('initializing');
-    setSubStatus('Preparing background tasks...');
+    setPendingSubStatuses(['Preparing background tasks...']);
+    setSubStatus('');
 
     const finalTitle = metadataOverrides.title || videoData?.title || '';
     setVideoTitle(finalTitle);
@@ -187,7 +216,9 @@ const MainContent = () => {
           eventSource.close();
         } else {
           if (data.status) setStatus(data.status);
-          if (data.subStatus) setSubStatus(data.subStatus);
+          if (data.subStatus) {
+            setPendingSubStatuses(prev => [...prev, data.subStatus]);
+          }
           if (data.progress !== undefined) {
             setTargetProgress(prev => Math.max(prev, data.progress));
           }
@@ -198,6 +229,7 @@ const MainContent = () => {
           }
 
           if (data.status === 'sending') {
+            setPendingSubStatuses(prev => [...prev, 'Preparing for Transfer...']);
             setTargetProgress(100);
             setTimeout(() => {
               setLoading(false);
@@ -408,17 +440,35 @@ const MainContent = () => {
             </div>
 
             {/* Technical Sub-status */}
-            <AnimatePresence mode='wait'>
-              <motion.div
-                key={subStatus}
-                initial={{ opacity: 0, y: 5 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -5 }}
-                className='text-[10px] text-cyan-300/60 font-mono mb-2 truncate uppercase tracking-widest pl-1'
-              >
-                {subStatus || 'Synchronizing...'}
-              </motion.div>
-            </AnimatePresence>
+            <div className='text-[10px] text-cyan-300/60 font-mono mb-2 truncate uppercase tracking-widest pl-1 h-4 flex items-center overflow-hidden'>
+              <AnimatePresence mode='wait'>
+                {subStatus.startsWith('RECEIVING DATA:') ? (
+                  <motion.div 
+                    key='receiving-data'
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className='flex items-center w-full'
+                  >
+                    <span className='shrink-0'>RECEIVING DATA:&nbsp;</span>
+                    <span className='text-cyan-400 font-bold tabular-nums'>
+                      {subStatus.replace('RECEIVING DATA:', '').trim()}
+                    </span>
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key={subStatus}
+                    initial={{ opacity: 0, y: 5 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -5 }}
+                    transition={{ duration: 0.3 }}
+                    className='animate-pulse-slow'
+                  >
+                    {subStatus || 'Synchronizing...'}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
 
             <div className='w-full h-2 bg-white/5 rounded-full overflow-hidden relative border border-white/5'>
               <motion.div
