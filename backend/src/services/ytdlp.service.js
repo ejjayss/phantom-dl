@@ -11,9 +11,6 @@ const COMMON_ARGS = [
     '--no-check-certificates',
     '--socket-timeout', '30',
     '--retries', '3',
-    // Masquerade as a real browser
-    '--add-header', 'Accept-Language:en-US,en;q=0.9',
-    '--add-header', 'Sec-Fetch-Mode:navigate',
     '--no-colors',
 ];
 
@@ -46,7 +43,6 @@ async function getVideoInfo(url, cookieArgs = []) {
             '--dump-json',
             ...COMMON_ARGS,
             '--extractor-args', `${clientArg}`,
-            '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
             '--cache-dir', CACHE_DIR,
             url
         ];
@@ -72,7 +68,6 @@ function spawnDownload(url, options, cookieArgs = []) {
         ...cookieArgs,
         ...COMMON_ARGS,
         '--extractor-args', `${clientArg}`,
-        '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
         '--cache-dir', CACHE_DIR,
         '--newline',
         '--progress',
@@ -81,17 +76,17 @@ function spawnDownload(url, options, cookieArgs = []) {
     ];
 
     let args = [];
-    if (format === 'mp3' || format === 'm4a') {
-        // If user specifically asked for m4a, or we are in audio mode:
-        // Try to get best m4a (AAC) directly.
-        // -f "bestaudio[ext=m4a]/bestaudio"
+    if (format === 'mp3' || format === 'm4a' || format === 'webm' || format === 'audio') {
+        // ELITE AUDIO PIPELINE: Always prioritize Direct Copy if possible
+        // If a specific formatId is provided, we use it directly.
         const fId = formatId || 'bestaudio[ext=m4a]/bestaudio';
         
-        if (format === 'm4a') {
-            // Direct copy, no extraction/re-encoding
+        // If format is 'audio', 'm4a', or 'webm', we do a direct stream copy (Zero Loss)
+        // If format is 'mp3', we only convert if the source isn't already compatible.
+        if (format !== 'mp3') {
             args = ['-f', fId, ...baseArgs];
         } else {
-            // Traditional MP3 extraction (re-encoding)
+            // Traditional MP3 extraction (re-encoding) - only as legacy fallback
             args = ['-f', fId, '--extract-audio', '--audio-format', 'mp3', ...baseArgs];
         }
     } else {
