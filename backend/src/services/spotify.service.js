@@ -161,7 +161,7 @@ async function refineSearchWithAI(metadata) {
 
 async function fetchFromOdesli(spotifyUrl) {
     try {
-        const url = `https://api.odesle.co/v1-alpha.1/links?url=${encodeURIComponent(spotifyUrl)}`;
+        const url = `https://api.odesli.co/v1-alpha.1/links?url=${encodeURIComponent(spotifyUrl)}`;
         const res = await fetch(url);
         if (!res.ok) return null;
         const data = await res.json();
@@ -367,7 +367,7 @@ async function searchOnYoutube(query, cookieArgs, targetDurationMs = 0) {
         args.push('--match-filter', `duration > ${minDur} & duration < ${maxDur}`);
     }
 
-    args.push(`ytsearch10:${cleanQuery}`);
+    args.push(`ytsearch5:${cleanQuery}`);
 
     console.log(`[YouTube Search] Executing: ${cleanQuery} (Tolerance: ${targetDurationMs > 0 ? '±20s' : 'OFF'})`);
     const searchProcess = spawn('yt-dlp', args);
