@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
   Play,
+  Pause,
   Download,
   Music,
   Video,
@@ -61,19 +62,6 @@ const QualityPicker = ({
   const [editedAlbum, setEditedAlbum] = useState('');
 
   const dropdownRef = useRef(null);
-
-  // Close dropdown on click outside
-  useEffect(() => {
-    const handleClickOutside = event => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
-        setIsDropdownOpen(false);
-      }
-    };
-    if (isDropdownOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isDropdownOpen]);
 
   useEffect(() => {
     if (isOpen) {
@@ -147,12 +135,13 @@ const QualityPicker = ({
             style={{ willChange: 'transform, opacity' }}
           >
             {/* Header / Close Button */}
-            <button
+            <motion.button
+              whileTap={{ scale: 0.9 }}
               onClick={onClose}
-              className='absolute top-4 right-4 z-10 p-2 bg-black/40 hover:bg-black/60 rounded-full text-white/70 hover:text-white transition-colors'
+              className='absolute top-4 right-4 z-50 p-2 bg-black/40 hover:bg-black/60 rounded-full text-white/70 hover:text-white transition-colors cursor-pointer'
             >
               <X size={20} />
-            </button>
+            </motion.button>
 
             {/* Thumbnail Section */}
             <div className='relative w-full aspect-video overflow-hidden group'>

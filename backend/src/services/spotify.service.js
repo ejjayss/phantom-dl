@@ -2,6 +2,8 @@ const { spawn, exec } = require('child_process');
 const { GoogleGenAI } = require('@google/genai');
 const { getData, getDetails } = require('spotify-url-info')(fetch);
 const { COMMON_ARGS, CACHE_DIR, getVideoInfo } = require('./ytdlp.service');
+const cheerio = require('cheerio');
+const axios = require('axios');
 
 // 2026 Standard Initialization
 const client = process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'YOUR_GEMINI_API_KEY_HERE' 
@@ -9,11 +11,62 @@ const client = process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'YOU
     : null;
 
 const aiCache = new Map();
+const resolutionCache = new Map(); // Spotify URL -> YouTube URL mapping
+resolutionCache.clear(); // FORCE CLEAR FOR FEATURE UPDATE
+const RESOLUTION_EXPIRY = 2 * 60 * 60 * 1000; // 2 hours
 
 // Circuit Breaker for Quota Limits
 let isGemini3Blocked = false;
 let gemini3BlockTime = 0;
 const BLOCK_DURATION = 60 * 60 * 1000; // 1 hour
+
+async function fetchSpotifyPageData(videoURL) {
+    try {
+        const { data } = await axios.get(videoURL, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }
+        });
+        const $ = cheerio.load(data);
+        
+        // High-Res Cover Art (og:image is usually high quality on Spotify)
+        const ogImage = $('meta[property="og:image"]').attr('content');
+        
+        return {
+            cover: ogImage
+        };
+    } catch (e) {
+        console.warn('[Spotify Scraper] Page fetch failed:', e.message);
+        return null;
+    }
+}
+
+async function fetchPreviewUrlManually(videoURL) {
+    try {
+        const trackId = videoURL.split('track/')[1]?.split('?')[0];
+        if (!trackId) return null;
+
+        const embedUrl = `https://open.spotify.com/embed/track/${trackId}`;
+        const { data } = await axios.get(embedUrl, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }
+        });
+        
+        const $ = cheerio.load(data);
+        const scriptContent = $('script[id="resource"]').html();
+        
+        if (scriptContent) {
+            const json = JSON.parse(decodeURIComponent(scriptContent));
+            if (json.preview_url) return json.preview_url;
+        }
+
+        // Regex Fallback for legacy embeds
+        const match = data.match(/"preview_url":"(https:[^"]+)"/);
+        if (match && match[1]) {
+            return match[1].replace(/\\u002f/g, '/');
+        }
+    } catch (err) {
+        console.warn('[Spotify Scraper] Manual fetch failed:', err.message);
+    }
+    return null;
+}
 
 async function fetchIsrcFromDeezer(title, artist) {
     try {
@@ -44,12 +97,16 @@ async function fetchIsrcFromDeezer(title, artist) {
 
         if (searchData.data && searchData.data.length > 0) {
             const trackId = searchData.data[0].id;
+            const preview = searchData.data[0].preview; // Deezer always provides a 30s preview
             const detailRes = await fetch(`https://api.deezer.com/track/${trackId}`);
             const detailData = await detailRes.json();
-            return detailData.isrc || null;
+            return { 
+                isrc: detailData.isrc || null,
+                preview: preview || null
+            };
         }
     } catch (err) {
-        console.error('[Deezer] ISRC fetch failed:', err.message);
+        // Silently fail for parallel flow
     }
     return null;
 }
@@ -66,7 +123,7 @@ async function fetchIsrcFromItunes(title, artist) {
             return match.isrc || null;
         }
     } catch (err) {
-        console.error('[iTunes] ISRC fetch failed:', err.message);
+        // Silently fail for parallel flow
     }
     return null;
 }
@@ -179,7 +236,51 @@ async function fetchFromOdesli(spotifyUrl) {
             thumbnailUrl: entity?.thumbnailUrl
         };
     } catch (err) {
-        console.error('[Odesli] Lookup failed:', err.message);
+        return null;
+    }
+}
+
+async function fetchPreviewUrlManually(videoURL) {
+    try {
+        const trackId = videoURL.split('track/')[1]?.split('?')[0];
+        if (!trackId) return null;
+
+        const embedUrl = `https://open.spotify.com/embed/track/${trackId}`;
+        const res = await fetch(embedUrl, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }
+        });
+        const html = await res.text();
+        
+        // Use regex to find the preview_url in the embedded JSON
+        const match = html.match(/"preview_url":"(https:[^"]+)"/);
+        if (match && match[1]) {
+            return match[1].replace(/\\u002f/g, '/');
+        }
+    } catch (err) {
+        console.warn('[Spotify Scraper] Manual fetch failed:', err.message);
+    }
+    return null;
+}
+
+async function fetchSpotifyPageData(videoURL) {
+    try {
+        const { data } = await axios.get(videoURL, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }
+        });
+        const $ = cheerio.load(data);
+        
+        // og:image is usually 640x640
+        let cover = $('meta[property="og:image"]').attr('content');
+        
+        // Fallback to twitter:image
+        if (!cover) cover = $('meta[name="twitter:image"]').attr('content');
+        
+        // If it's a mosaic (playlist), try to get the first real track cover if possible
+        // but for tracks this is perfect.
+
+        return { cover };
+    } catch (e) {
+        console.warn('[Spotify Scraper] Page fetch failed:', e.message);
         return null;
     }
 }
@@ -187,28 +288,34 @@ async function fetchFromOdesli(spotifyUrl) {
 async function resolveSpotifyToYoutube(videoURL, cookieArgs = [], onProgress = () => {}) {
     if (!videoURL.includes('spotify.com')) return { targetUrl: videoURL };
 
+    // Check Resolution Cache (Global Spotify -> YouTube Mapping)
+    if (resolutionCache.has(videoURL)) {
+        const cached = resolutionCache.get(videoURL);
+        if (Date.now() - cached.timestamp < RESOLUTION_EXPIRY) {
+            console.log(`[Spotify Cache] Skipping search, returning: ${cached.data.targetUrl}`);
+            onProgress('fetching_info', 90, { subStatus: 'Mapping found in cache.' });
+            return cached.data;
+        }
+    }
+
     try {
         onProgress('fetching_info', 10, { subStatus: 'Accessing Spotify Metadata...' });
         
-        // 1. Fetch Spotify Metadata FIRST (The "Truth")
-        // STRATEGY A: "getData" - Scrapes the internal __NEXT_DATA__ for exact JSON metadata (Most Reliable for Duration)
         let details = null;
         try {
             details = await getData(videoURL);
         } catch (e) {
-            console.warn('[Spotify] Primary "getData" fetch failed, trying fallbacks...');
+            console.warn('[Spotify] Primary fetch failed, trying fallbacks...');
         }
 
-        // STRATEGY B: "getDetails" - Scrapes OpenGraph/OEmbed tags (Good for Titles, sometimes missing Duration)
         if (!details) {
             try {
                 details = await getDetails(videoURL);
             } catch (e) {
-                console.warn('[Spotify] Secondary "getDetails" fallback failed.');
+                console.warn('[Spotify] Secondary fallback failed.');
             }
         }
 
-        // STRATEGY C: Official OEmbed API - Guaranteed basic info (Title/Cover) but often no Duration
         if (!details || !details.title && !details.name) {
              try {
                 const oembedRes = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(videoURL)}`);
@@ -227,7 +334,13 @@ async function resolveSpotifyToYoutube(videoURL, cookieArgs = [], onProgress = (
 
         if (!details) throw new Error('Spotify metadata fetch failed');
 
-        // Normalize Data from different strategies
+        // Robust Preview URL extraction
+        let previewUrl = details.preview_url || 
+                           details.audio_preview_url || 
+                           details.preview?.audio_url || 
+                           (details.tracks && details.tracks[0]?.preview_url) ||
+                           null;
+
         const metadata = {
             title: details.name || details.preview?.title || details.title || 'Unknown Title',
             artist: (details.artists && details.artists[0]?.name) || details.preview?.artist || details.artist || 'Unknown Artist',
@@ -237,107 +350,100 @@ async function resolveSpotifyToYoutube(videoURL, cookieArgs = [], onProgress = (
                       details.preview?.image || details.image || details.thumbnail_url || '',
             duration: details.duration_ms || details.duration || details.preview?.duration_ms || 0,
             year: (typeof details.releaseDate === 'string' && details.releaseDate.split('-')[0]) || (typeof details.release_date === 'string' && details.release_date.split('-')[0]) || 'Unknown',
-            isrc: details.external_ids?.isrc || details.isrc || details.preview?.isrc || ''
+            isrc: details.external_ids?.isrc || details.isrc || details.preview?.isrc || '',
+            previewUrl: previewUrl
         };
 
-        // STRATEGY 0: Odesli (Songlink)
-        onProgress('fetching_info', 15, { subStatus: 'Querying Odesli Global Database...' });
-        console.log(`[Spotify] Attempting Odesli resolution...`);
-        const odesliResult = await fetchFromOdesli(videoURL);
+        // PARALLEL STRATEGY: Fire Odesli, ISRC, and Scrapers simultaneously
+        onProgress('fetching_info', 15, { subStatus: 'Searching Global Music Databases...' });
+
+        const [odesliResult, backupIsrcData, highResCover, scraperPreview] = await Promise.all([
+            fetchFromOdesli(videoURL),
+            !metadata.isrc ? fetchIsrcFromDeezer(metadata.title, metadata.artist) : Promise.resolve(null),
+            fetchSpotifyPageData(videoURL),
+            !metadata.previewUrl ? fetchPreviewUrlManually(videoURL) : Promise.resolve(null)
+        ]);
+
+        // Update with Scraper results
+        if (scraperPreview) metadata.previewUrl = scraperPreview;
+        if (highResCover && highResCover.cover) metadata.imageUrl = highResCover.cover;
         
-        if (odesliResult) {
-            console.log(`[Spotify] Odesli found: ${odesliResult.targetUrl}`);
-            onProgress('fetching_info', 20, { subStatus: 'Verifying Odesli Match Duration...' });
-            
-            try {
-                // Verify Duration Match
-                const ytInfo = await getVideoInfo(odesliResult.targetUrl, cookieArgs);
-                const ytDurationMs = (ytInfo.duration || 0) * 1000;
-                const diff = Math.abs(metadata.duration - ytDurationMs);
-                
-                // Tolerance: 15 seconds (handles minor silence/intro differences)
-                // FAIL-SAFE: If Spotify duration is 0 (missing), we trust Odesli to avoid discarding valid links.
-                if (metadata.duration === 0 || diff < 15000) {
-                    if (metadata.duration === 0) {
-                         console.log(`[Spotify] Duration missing (0ms). Trusting Odesli match automatically.`);
-                    } else {
-                         console.log(`[Spotify] Duration Match! Delta: ${diff}ms`);
+                if (backupIsrcData) {
+                    console.log(`[Spotify] Data found via Deezer: ISRC=${backupIsrcData.isrc} | Preview=${backupIsrcData.preview ? 'Yes' : 'No'}`);
+                    if (backupIsrcData.isrc) metadata.isrc = backupIsrcData.isrc;
+                    if (backupIsrcData.preview && !metadata.previewUrl) {
+                        metadata.previewUrl = backupIsrcData.preview;
                     }
-                    onProgress('fetching_info', 30, { subStatus: 'Perfect Match Confirmed.' });
-                    return {
-                        ...metadata,
-                        targetUrl: odesliResult.targetUrl,
-                        imageUrl: odesliResult.thumbnailUrl || metadata.imageUrl
-                    };
-                } else {
-                    console.warn(`[Spotify] Duration Mismatch! Spotify: ${metadata.duration}ms vs YouTube: ${ytDurationMs}ms. Delta: ${diff}ms`);
-                    console.warn(`[Spotify] Discarding Odesli result. Falling back to strict search.`);
-                    onProgress('fetching_info', 25, { subStatus: 'Duration mismatch detected. Retrying...' });
                 }
-            } catch (verErr) {
-                console.warn(`[Spotify] Could not verify Odesli video: ${verErr.message}`);
-            }
-        } else {
-            console.log(`[Spotify] Odesli failed, falling back to manual resolution...`);
-        }
-
-        // STRATEGY 1: ISRC Resolution
-        if (!metadata.isrc) {
-            onProgress('fetching_info', 35, { subStatus: 'Resolving ISRC via Deezer/iTunes...' });
-            let foundIsrc = await fetchIsrcFromDeezer(metadata.title, metadata.artist);
-            
-            if (!foundIsrc) {
-                 foundIsrc = await fetchIsrcFromItunes(metadata.title, metadata.artist);
-            }
-
-            if (foundIsrc) {
-                metadata.isrc = foundIsrc;
-                onProgress('fetching_info', 40, { subStatus: `ISRC Found: ${foundIsrc}` });
-            }
-        }
-
-        if (metadata.isrc) {
-            onProgress('fetching_info', 45, { subStatus: 'Scanning YouTube for ISRC Match...' });
-            // Strict duration check for ISRC matches too, just in case
-            const isrcUrl = await searchOnYoutube(`"${metadata.isrc}"`, cookieArgs, metadata.duration);
-            if (isrcUrl) {
-                return { ...metadata, targetUrl: isrcUrl };
-            }
-        }
-
-        // STRATEGY 2: AI + Text Search
-        onProgress('fetching_info', 55, { subStatus: 'Initializing AI Query Architect...' });
-        const aiPromise = refineSearchWithAI(metadata);
         
+                // AUTHORITY TIER 1: ISRC Search (The Digital Fingerprint)
+                // If we have a verified ISRC, this is the most accurate way to find the official track.
+                if (metadata.isrc) {
+                    onProgress('fetching_info', 25, { subStatus: `Scanning Digital Fingerprint: ${metadata.isrc}` });
+                    const isrcUrl = await searchOnYoutube(`"${metadata.isrc}"`, cookieArgs, metadata.duration);
+                    
+                    if (isrcUrl) {
+                        console.log(`[Spotify] Verified ISRC match found: ${isrcUrl}`);
+                        const finalData = { 
+                            ...metadata, 
+                            targetUrl: isrcUrl,
+                            // Keep the high-res cover we scraped
+                            imageUrl: metadata.imageUrl
+                        };
+                        resolutionCache.set(videoURL, { data: finalData, timestamp: Date.now() });
+                        return finalData;
+                    }
+                    console.log('[Spotify] ISRC search returned no direct match, falling back to Odesli/Metadata...');
+                }
+                
+                // TIER 2: Odesli Verification
+                if (odesliResult) {
+                    console.log(`[Spotify] Match found via Odesli: ${odesliResult.targetUrl}`);
+                    onProgress('fetching_info', 35, { subStatus: 'Verifying Database Match...' });
+                    
+                    try {
+                        const ytInfo = await getVideoInfo(odesliResult.targetUrl, cookieArgs);
+                        const ytDurationMs = (ytInfo.duration || 0) * 1000;
+                        const diff = Math.abs(metadata.duration - ytDurationMs);
+                        
+                        // For Odesli, we are a bit stricter since it can be fooled by covers
+                        if (metadata.duration === 0 || diff < 10000) { // 10s tolerance
+                            const finalData = {
+                                ...metadata,
+                                targetUrl: odesliResult.targetUrl,
+                                imageUrl: metadata.imageUrl || odesliResult.thumbnailUrl
+                            };
+                            resolutionCache.set(videoURL, { data: finalData, timestamp: Date.now() });
+                            return finalData;
+                        }
+                    } catch (verErr) {
+                        console.warn(`[Spotify] Odesli verify failed: ${verErr.message}`);
+                    }
+                }
+        
+                // TIER 3: AI Search (Optimized results)
+                onProgress('fetching_info', 55, { subStatus: 'Optimizing Search results...' });        const aiPromise = refineSearchWithAI(metadata);
         const cleanArtist = metadata.artist.replace(/\s+(Music|Band|Official|Topic|TV)\s*$/i, '').trim();
-        
-        // Strategy A: Clean Title + Artist (The most reliable for obscure tracks)
         const cleanSearchPromise = searchOnYoutube(`${metadata.title} ${cleanArtist}`, cookieArgs, metadata.duration);
         
-        // Strategy B: AI Optimized Query
         const [aiResult, cleanUrl] = await Promise.all([aiPromise, cleanSearchPromise]);
         
-        onProgress('fetching_info', 75, { subStatus: 'Filtering Search Results...' });
-        
-        let finalUrl = cleanUrl; // Prioritize the clean search result if it works
-        
-        if (!finalUrl && aiResult && aiResult.query) {
-            finalUrl = await searchOnYoutube(aiResult.query, cookieArgs, metadata.duration);
-        }
+        let finalUrl = cleanUrl || (aiResult?.query ? await searchOnYoutube(aiResult.query, cookieArgs, metadata.duration) : null);
 
         if (!finalUrl) {
-            onProgress('fetching_info', 85, { subStatus: 'Deep scanning YouTube (Last Resort)...' });
-            // Last Resort: Title + Artist + Audio
+            onProgress('fetching_info', 85, { subStatus: 'Deep scan (Last Resort)...' });
             finalUrl = await searchOnYoutube(`${metadata.title} ${metadata.artist} audio`, cookieArgs, metadata.duration);
         }
         
         if (!finalUrl) throw new Error('Could not find matching video.');
 
-        return {
+        const finalData = {
             ...metadata,
             targetUrl: finalUrl,
             isrc: metadata.isrc || ''
         };
+        resolutionCache.set(videoURL, { data: finalData, timestamp: Date.now() });
+        return finalData;
         
     } catch (err) {
         console.error('[Spotify] Resolution failed:', err.message);
@@ -347,8 +453,6 @@ async function resolveSpotifyToYoutube(videoURL, cookieArgs = [], onProgress = (
 
 async function searchOnYoutube(query, cookieArgs, targetDurationMs = 0) {
     const cleanQuery = query.replace(/on Spotify/g, '').replace(/-/g, ' ').trim();
-    
-    // web_safari and android_vr are currently most reliable for high quality without PO Token.
     const clientArg = 'youtube:player_client=web_safari,android_vr,tv';
 
     const args = [
@@ -359,17 +463,16 @@ async function searchOnYoutube(query, cookieArgs, targetDurationMs = 0) {
         '--cache-dir', CACHE_DIR,
     ];
 
-    // Insert match filter if we have a duration
     if (targetDurationMs > 0) {
-        // Increase tolerance to 20 seconds for better matching with official videos
         const minDur = Math.round(targetDurationMs / 1000) - 20;
         const maxDur = Math.round(targetDurationMs / 1000) + 20;
         args.push('--match-filter', `duration > ${minDur} & duration < ${maxDur}`);
     }
 
-    args.push(`ytsearch5:${cleanQuery}`);
+    // SPEED BOOST: Changed to ytsearch1 for near-instant results
+    args.push(`ytsearch1:${cleanQuery}`);
 
-    console.log(`[YouTube Search] Executing: ${cleanQuery} (Tolerance: ${targetDurationMs > 0 ? '±20s' : 'OFF'})`);
+    console.log(`[YouTube Search] Executing: ${cleanQuery} (Speed: MAX)`);
     const searchProcess = spawn('yt-dlp', args);
     
     let youtubeId = '';
@@ -387,7 +490,6 @@ async function searchOnYoutube(query, cookieArgs, targetDurationMs = 0) {
         return `https://www.youtube.com/watch?v=${id}`;
     }
     
-    console.warn(`[YouTube Search] No match found for: ${cleanQuery}`);
     if (errorLog && !errorLog.includes('does not pass filter')) console.warn(`[yt-dlp Search Error] ${errorLog}`);
     return null;
 }
