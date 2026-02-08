@@ -383,17 +383,27 @@ async function resolveSpotifyToYoutube(videoURL, cookieArgs = [], onProgress = (
                     const isrcUrl = await searchOnYoutube(`"${metadata.isrc}"`, cookieArgs, metadata.duration);
                     
                     if (isrcUrl) {
-                        console.log(`[Spotify] Verified ISRC match found: ${isrcUrl}`);
-                        const finalData = { 
-                            ...metadata, 
-                            targetUrl: isrcUrl,
-                            // Keep the high-res cover we scraped
-                            imageUrl: metadata.imageUrl
-                        };
-                        resolutionCache.set(videoURL, { data: finalData, timestamp: Date.now() });
-                        return finalData;
+                        try {
+                            const ytInfo = await getVideoInfo(isrcUrl, cookieArgs);
+                            const ytDurationMs = (ytInfo.duration || 0) * 1000;
+                            const diff = Math.abs(metadata.duration - ytDurationMs);
+                            console.log(`[Spotify] ISRC Verification: Spotify(${Math.round(metadata.duration/1000)}s) vs YouTube(${Math.round(ytDurationMs/1000)}s) | Diff: ${Math.round(diff/1000)}s`);
+
+                            if (metadata.duration === 0 || diff < 15000) {
+                                console.log(`[Spotify] Verified ISRC match found: ${isrcUrl}`);
+                                const finalData = { 
+                                    ...metadata, 
+                                    targetUrl: isrcUrl,
+                                    imageUrl: metadata.imageUrl
+                                };
+                                resolutionCache.set(videoURL, { data: finalData, timestamp: Date.now() });
+                                return finalData;
+                            }
+                        } catch (e) {
+                            console.warn(`[Spotify] ISRC verify check failed: ${e.message}`);
+                        }
                     }
-                    console.log('[Spotify] ISRC search returned no direct match, falling back to Odesli/Metadata...');
+                    console.log('[Spotify] ISRC search returned no direct match or duration mismatch, falling back...');
                 }
                 
                 // TIER 2: Odesli Verification
@@ -405,6 +415,7 @@ async function resolveSpotifyToYoutube(videoURL, cookieArgs = [], onProgress = (
                         const ytInfo = await getVideoInfo(odesliResult.targetUrl, cookieArgs);
                         const ytDurationMs = (ytInfo.duration || 0) * 1000;
                         const diff = Math.abs(metadata.duration - ytDurationMs);
+                        console.log(`[Spotify] Odesli Verification: Spotify(${Math.round(metadata.duration/1000)}s) vs YouTube(${Math.round(ytDurationMs/1000)}s) | Diff: ${Math.round(diff/1000)}s`);
                         
                         // For Odesli, we are a bit stricter since it can be fooled by covers
                         if (metadata.duration === 0 || diff < 10000) { // 10s tolerance
@@ -455,7 +466,7 @@ async function searchOnYoutube(query, cookieArgs, targetDurationMs = 0) {
     const cleanQuery = query.replace(/on Spotify/g, '').replace(/-/g, ' ').trim();
     const clientArg = 'youtube:player_client=web_safari,android_vr,tv';
 
-    const args = [
+    const baseArgs = [
         ...cookieArgs,
         '--get-id',
         ...COMMON_ARGS,
@@ -463,34 +474,38 @@ async function searchOnYoutube(query, cookieArgs, targetDurationMs = 0) {
         '--cache-dir', CACHE_DIR,
     ];
 
-    if (targetDurationMs > 0) {
-        const minDur = Math.round(targetDurationMs / 1000) - 20;
-        const maxDur = Math.round(targetDurationMs / 1000) + 20;
-        args.push('--match-filter', `duration > ${minDur} & duration < ${maxDur}`);
+    const searchWithFilter = async (filter = true) => {
+        const args = [...baseArgs];
+        if (filter && targetDurationMs > 0) {
+            const minDur = Math.round(targetDurationMs / 1000) - 30; 
+            const maxDur = Math.round(targetDurationMs / 1000) + 30;
+            args.push('--match-filter', `duration > ${minDur} & duration < ${maxDur}`);
+        }
+        args.push(`ytsearch1:${cleanQuery}`);
+
+        const searchProcess = spawn('yt-dlp', args);
+        let youtubeId = '';
+        await new Promise((resolve) => {
+            searchProcess.stdout.on('data', (data) => youtubeId += data.toString());
+            searchProcess.on('close', resolve);
+        });
+        return youtubeId.trim().split('\n')[0];
+    };
+
+    console.log(`[YouTube Search] Executing: ${cleanQuery}`);
+    let id = await searchWithFilter(true);
+    
+    // Fallback: If filtered search failed, try without duration filter
+    if (!id && targetDurationMs > 0) {
+        console.log(`[YouTube Search] No match within duration range, trying broad search...`);
+        id = await searchWithFilter(false);
     }
 
-    // SPEED BOOST: Changed to ytsearch1 for near-instant results
-    args.push(`ytsearch1:${cleanQuery}`);
-
-    console.log(`[YouTube Search] Executing: ${cleanQuery} (Speed: MAX)`);
-    const searchProcess = spawn('yt-dlp', args);
-    
-    let youtubeId = '';
-    let errorLog = '';
-
-    await new Promise((resolve) => {
-        searchProcess.stdout.on('data', (data) => youtubeId += data.toString());
-        searchProcess.stderr.on('data', (data) => errorLog += data.toString());
-        searchProcess.on('close', resolve);
-    });
-
-    if (youtubeId.trim()) {
-        const id = youtubeId.trim().split('\n')[0];
+    if (id) {
         console.log(`[YouTube Search] Match Found: ${id}`);
         return `https://www.youtube.com/watch?v=${id}`;
     }
     
-    if (errorLog && !errorLog.includes('does not pass filter')) console.warn(`[yt-dlp Search Error] ${errorLog}`);
     return null;
 }
 
