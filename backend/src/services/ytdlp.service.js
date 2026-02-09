@@ -76,15 +76,25 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false) {
 
     await acquireLock();
     return new Promise((resolve, reject) => {
-        const clientArg = 'youtube:player_client=web_safari,android_vr,tv';
+        const isYoutube = url.includes('youtube.com') || url.includes('youtu.be');
+        const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36';
+        
         const args = [
             ...cookieArgs,
             '--dump-json',
+            '--user-agent', userAgent,
             ...COMMON_ARGS,
-            '--extractor-args', `${clientArg}`,
             '--cache-dir', CACHE_DIR,
-            url
         ];
+
+        // Only apply YouTube-specific hacks if it's actually YouTube
+        if (isYoutube) {
+            const clientArg = 'youtube:player_client=web_safari,android_vr,tv';
+            args.push('--extractor-args', clientArg);
+        }
+
+        args.push(url);
+
         const infoProcess = spawn('yt-dlp', args);
         let infoData = '';
         let infoError = '';
@@ -110,20 +120,25 @@ function cacheVideoInfo(url, data, cookieArgs = []) {
 
 function spawnDownload(url, options, cookieArgs = [], preFetchedInfo = null) {
     const { format, formatId, tempFilePath } = options;
-    
-    // web_safari and android_vr are currently most reliable for high quality without PO Token.
-    const clientArg = 'youtube:player_client=web_safari,android_vr,tv';
+    const isYoutube = url.includes('youtube.com') || url.includes('youtu.be');
+    const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36';
 
     const baseArgs = [
         ...cookieArgs,
+        '--user-agent', userAgent,
         ...COMMON_ARGS,
-        '--extractor-args', `${clientArg}`,
         '--cache-dir', CACHE_DIR,
         '--newline',
         '--progress',
         '-o', tempFilePath,
-        url
     ];
+
+    if (isYoutube) {
+        const clientArg = 'youtube:player_client=web_safari,android_vr,tv';
+        baseArgs.push('--extractor-args', clientArg);
+    }
+
+    baseArgs.push(url);
 
     let args = [];
     if (format === 'mp3' || format === 'm4a' || format === 'webm' || format === 'audio') {
@@ -148,19 +163,26 @@ function spawnDownload(url, options, cookieArgs = [], preFetchedInfo = null) {
  */
 function streamDownload(url, options, cookieArgs = [], preFetchedInfo = null) {
     const { format, formatId } = options;
-    const clientArg = 'youtube:player_client=web_safari,android_vr,tv';
+    const isYoutube = url.includes('youtube.com') || url.includes('youtu.be');
+    const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36';
 
     const baseArgs = [
         ...cookieArgs,
+        '--user-agent', userAgent,
         ...COMMON_ARGS,
-        '--extractor-args', `${clientArg}`,
         '--cache-dir', CACHE_DIR,
         '--newline',
         '--progress',
         '--progress-template', '[download] %(progress._percent_str)s',
         '--no-part',
-        url
     ];
+
+    if (isYoutube) {
+        const clientArg = 'youtube:player_client=web_safari,android_vr,tv';
+        baseArgs.push('--extractor-args', clientArg);
+    }
+
+    baseArgs.push(url);
 
     // HYBRID ENGINE:
     // 1. MP3 -> Direct FFmpeg Transcode (Instant Start ~0.4s, High Compatibility)
@@ -207,16 +229,25 @@ function streamDownload(url, options, cookieArgs = [], preFetchedInfo = null) {
                 if (!audioFormat || !audioFormat.url) throw new Error('Could not find audio URL');
 
                 const userAgent = info.http_headers?.['User-Agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-                const cookies = cookieArgs.join(' ').includes('--cookies') ? cookieArgs[cookieArgs.indexOf('--cookies') + 1] : null;
+                const referer = info.http_headers?.['Referer'] || info.webpage_url || '';
+                
+                // Smart Cookie Filter: Only send cookies if they match the target domain
+                const cookiesFile = cookieArgs.join(' ').includes('--cookies') ? cookieArgs[cookieArgs.indexOf('--cookies') + 1] : null;
+                let cookieString = '';
+                if (cookiesFile && fs.existsSync(cookiesFile)) {
+                    const domain = new URL(audioFormat.url).hostname.split('.').slice(-2).join('.');
+                    cookieString = fs.readFileSync(cookiesFile, 'utf8').split('\n')
+                        .filter(l => l && !l.startsWith('#') && l.includes(domain))
+                        .map(l => { const p = l.split('\t'); return `${p[5]}=${p[6]}`; })
+                        .join('; ');
+                }
 
                 const ffmpegArgs = [
                     '-hide_banner',
                     '-loglevel', 'error',
                     '-user_agent', userAgent,
-                    ...(cookies ? ['-cookies', fs.readFileSync(cookies, 'utf8').split('\n').filter(l => l && !l.startsWith('#')).map(l => {
-                        const parts = l.split('\t');
-                        return `${parts[5]}=${parts[6]}`;
-                    }).join('; ')] : []),
+                    ...(referer ? ['-referer', referer] : []),
+                    ...(cookieString ? ['-cookies', cookieString] : []),
                     '-fflags', 'nobuffer',
                     '-flags', 'low_delay',
                     '-i', audioFormat.url,
@@ -305,21 +336,29 @@ function streamDownload(url, options, cookieArgs = [], preFetchedInfo = null) {
                 if (!videoFormat.url) throw new Error('Could not find video URL');
 
                 const userAgent = info.http_headers?.['User-Agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+                const referer = info.http_headers?.['Referer'] || info.webpage_url || '';
                 const cookiesFile = cookieArgs.join(' ').includes('--cookies') ? cookieArgs[cookieArgs.indexOf('--cookies') + 1] : null;
-                const cookieString = cookiesFile ? fs.readFileSync(cookiesFile, 'utf8').split('\n').filter(l => l && !l.startsWith('#')).map(l => {
-                    const parts = l.split('\t');
-                    return `${parts[5]}=${parts[6]}`;
-                }).join('; ') : '';
+                
+                const getCookieString = (targetUrl) => {
+                    if (!cookiesFile || !fs.existsSync(cookiesFile)) return '';
+                    const domain = new URL(targetUrl).hostname.split('.').slice(-2).join('.');
+                    return fs.readFileSync(cookiesFile, 'utf8').split('\n')
+                        .filter(l => l && !l.startsWith('#') && l.includes(domain))
+                        .map(l => { const p = l.split('\t'); return `${p[5]}=${p[6]}`; })
+                        .join('; ');
+                };
 
+                const videoCookies = getCookieString(videoFormat.url);
                 const ffmpegInputs = ['-user_agent', userAgent];
-                if (cookieString) {
-                    ffmpegInputs.push('-cookies', cookieString);
-                }
+                if (referer) ffmpegInputs.push('-referer', referer);
+                if (videoCookies) ffmpegInputs.push('-cookies', videoCookies);
                 ffmpegInputs.push('-i', videoFormat.url);
 
                 if (audioFormat.url) {
+                    const audioCookies = getCookieString(audioFormat.url);
                     ffmpegInputs.push('-user_agent', userAgent);
-                    if (cookieString) ffmpegInputs.push('-cookies', cookieString);
+                    if (referer) ffmpegInputs.push('-referer', referer);
+                    if (audioCookies) ffmpegInputs.push('-cookies', audioCookies);
                     ffmpegInputs.push('-i', audioFormat.url);
                 }
 
