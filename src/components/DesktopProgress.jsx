@@ -219,9 +219,9 @@ const DesktopProgress = ({
           initial={{ opacity: 0, x: -50 }}
           animate={{ opacity: 1, x: 0 }}
           exit={{ opacity: 0, x: -50 }}
-          className='hidden lg:flex fixed left-8 top-1/2 -translate-y-1/2 w-[calc(50vw-280px)] max-w-[420px] min-w-[320px] h-[75vh] z-50 flex-col'
+          className='hidden lg:flex fixed left-8 top-0 bottom-0 w-[calc(50vw-280px)] max-w-[420px] min-w-[320px] z-50 flex-col justify-center'
         >
-          <div className='flex-1 relative bg-black/20 backdrop-blur-3xl border border-cyan-500/30 rounded-[2rem] shadow-[0_0_50px_rgba(6,182,212,0.15)] overflow-hidden flex flex-col'>
+          <div className='h-[80vh] relative bg-black/20 backdrop-blur-3xl border border-cyan-500/30 rounded-[2rem] shadow-[0_0_50px_rgba(6,182,212,0.15)] overflow-hidden flex flex-col'>
             
             <div className='absolute inset-0 pointer-events-none z-50 opacity-[0.02] bg-[linear-gradient(rgba(18,16,16,0)_50%,rgba(0,0,0,0.25)_50%),linear-gradient(90deg,rgba(255,0,0,0.06),rgba(0,255,0,0.02),rgba(0,0,255,0.06))] bg-[length:100%_2px,2px_100%]' />
 
@@ -233,7 +233,7 @@ const DesktopProgress = ({
               </div>
               <div className='flex-1 flex items-center justify-center gap-2'>
                 <Monitor size={12} className='text-cyan-400/40' />
-                <span className='text-[10px] text-cyan-400/50 font-mono uppercase tracking-[0.2em] font-bold'>Terminal - nexus@sync</span>
+                <span className='text-[10px] text-cyan-400/50 font-mono uppercase tracking-[0.2em] font-bold'>Terminal - root@nexstream</span>
               </div>
               <div className='w-12' />
             </div>
@@ -366,7 +366,7 @@ const DesktopProgress = ({
 
               <div className='mt-8 pt-5 border-t border-cyan-500/10 shrink-0'>
                 <div className='flex justify-between items-center opacity-40'>
-                  <div className='text-[9px] text-cyan-400 font-black uppercase tracking-[0.3em] italic'>NEXUS_SYNC</div>
+                  <div className='text-[9px] text-cyan-400 font-black uppercase tracking-[0.3em] italic'>NEXSTREAM_V1</div>
                   <div className='flex gap-2'>
                      {[...Array(3)].map((_, i) => (
                        <motion.div 
