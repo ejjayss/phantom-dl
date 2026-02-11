@@ -117,6 +117,43 @@ exports.seedIntelligence = async (req, res) => {
     }
 };
 
+async function handleSpotifyRequest(videoURL, cookieArgs, clientId) {
+    if (clientId) sendEvent(clientId, { status: 'fetching_info', progress: 15, subStatus: 'Resolving Spotify -> YouTube...' });
+    
+    const spotifyData = await resolveSpotifyToYoutube(videoURL, cookieArgs, (status, progress, extraData) => {
+        if (clientId) {
+            sendEvent(clientId, { status, progress, ...extraData });
+        }
+    });
+
+    return { 
+        targetURL: spotifyData.targetUrl, 
+        spotifyData 
+    };
+}
+
+async function prepareFinalResponse(info, isSpotify, spotifyData, videoURL) {
+    const finalTitle = normalizeTitle(info);
+    let finalThumbnail = getBestThumbnail(info);
+    finalThumbnail = await proxyThumbnailIfNeeded(finalThumbnail, videoURL);
+
+    if (isSpotify && spotifyData?.imageUrl) {
+        spotifyData.imageUrl = await proxyThumbnailIfNeeded(spotifyData.imageUrl, videoURL);
+    }
+
+    return {
+        title: isSpotify ? spotifyData.title : finalTitle,
+        artist: isSpotify ? spotifyData.artist : info.uploader || '',
+        album: isSpotify ? spotifyData.album : '',
+        cover: isSpotify ? spotifyData.imageUrl : finalThumbnail,
+        thumbnail: isSpotify ? spotifyData.imageUrl : finalThumbnail,
+        duration: info.duration,
+        formats: processVideoFormats(info),
+        audioFormats: processAudioFormats(info),
+        spotifyMetadata: spotifyData
+    };
+}
+
 exports.getVideoInformation = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const videoURL = req.query.url;
@@ -151,13 +188,9 @@ exports.getVideoInformation = async (req, res) => {
   let spotifyData = null;
 
   if (isSpotify) {
-    if (clientId) sendEvent(clientId, { status: 'fetching_info', progress: 15, subStatus: 'Resolving Spotify -> YouTube...' });
-    spotifyData = await resolveSpotifyToYoutube(videoURL, cookieArgs, (status, progress, extraData) => {
-      if (clientId) {
-        sendEvent(clientId, { status, progress, ...extraData });
-      }
-    });
-    targetURL = spotifyData.targetUrl;
+    const result = await handleSpotifyRequest(videoURL, cookieArgs, clientId);
+    targetURL = result.targetURL;
+    spotifyData = result.spotifyData;
   } else {
     // Other platforms - add more granular logs for feel
     if (clientId) sendEvent(clientId, { status: 'fetching_info', progress: 20, subStatus: `Extracting ${serviceName} Metadata...`, details: `ENGINE_YTDLP: INITIATING_CORE_EXTRACTION` });
@@ -197,50 +230,22 @@ exports.getVideoInformation = async (req, res) => {
       });
     }
 
-    // 3. Process Formats (Logic extracted to format.util.js)
-    const uniqueFormats = processVideoFormats(info);
-    const audioFormats = processAudioFormats(info);
+    // 3. Prepare Final Response
+    const finalResponse = await prepareFinalResponse(info, isSpotify, spotifyData, videoURL);
 
-    console.log(`[Debug] Total unique video formats: ${uniqueFormats.length}`);
-
-    // 4. Normalize Metadata (Logic extracted to social.service.js)
-    const finalTitle = normalizeTitle(info);
-    let finalThumbnail = getBestThumbnail(info);
-    finalThumbnail = await proxyThumbnailIfNeeded(finalThumbnail, videoURL);
-
-    // Apply proxy to Spotify image if needed
-    if (isSpotify && spotifyData?.imageUrl) {
-        spotifyData.imageUrl = await proxyThumbnailIfNeeded(spotifyData.imageUrl, videoURL);
-    }
-
-    console.log(`[Info] Title: "${finalTitle}" | Cover: ${finalThumbnail ? 'Found' : 'Missing'}`);
-
-    const finalResponse = {
-      title: isSpotify ? spotifyData.title : finalTitle,
-      artist: isSpotify ? spotifyData.artist : info.uploader || '',
-      album: isSpotify ? spotifyData.album : '',
-      cover: isSpotify ? spotifyData.imageUrl : finalThumbnail,
-      thumbnail: isSpotify ? spotifyData.imageUrl : finalThumbnail,
-      duration: info.duration,
-      formats: uniqueFormats,
-      audioFormats: audioFormats,
-      spotifyMetadata: spotifyData
-    };
-
-    // STRICT QUALITY CONTROL: Only save to Brain if match was ISRC-Verified (Soundcharts/Deezer/iTunes)
+    // STRICT QUALITY CONTROL: Only save to Brain if match was ISRC-Verified
     if (isSpotify && !spotifyData.fromBrain && spotifyData.isIsrcMatch) {
         console.log(`[Super Brain] Quality Match Verified (ISRC). Saving to permanent memory.`);
-        const { saveToBrain } = require('../services/spotify.service');
         saveToBrain(videoURL, {
             ...spotifyData,
-            cover: isSpotify ? spotifyData.imageUrl : finalThumbnail,
-            formats: uniqueFormats,
-            audioFormats: audioFormats,
+            cover: finalResponse.cover,
+            formats: finalResponse.formats,
+            audioFormats: finalResponse.audioFormats,
             targetUrl: targetURL
         });
     }
 
-    // 5. Send Response
+    // 4. Send Response
     res.json(finalResponse);
 
   } catch (err) {
@@ -248,6 +253,21 @@ exports.getVideoInformation = async (req, res) => {
     res.status(500).json({ error: 'Failed to fetch video info' });
   }
 };
+
+function setupConvertResponse(res, filename, format) {
+    const mimeTypes = {
+        'mp3': 'audio/mpeg',
+        'm4a': 'audio/mp4',
+        'webm': 'audio/webm',
+        'mp4': 'video/mp4',
+        'opus': 'audio/opus',
+        'ogg': 'audio/ogg'
+    };
+
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(filename)}"`);
+    res.setHeader('Content-Type', mimeTypes[format] || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+}
 
 exports.convertVideo = async (req, res) => {
   // 0. Ignore HEAD requests (used by browsers to check headers)
@@ -257,7 +277,7 @@ exports.convertVideo = async (req, res) => {
 
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const data = { ...req.query, ...req.body };
-  const { url: videoURL, id: clientId = Date.now().toString(), format = 'mp4', formatId, filesize } = data;
+  const { url: videoURL, id: clientId = Date.now().toString(), format = 'mp4', formatId } = data;
   const title = data.title || 'video';
 
   if (!videoURL || !isSupportedUrl(videoURL)) {
@@ -343,18 +363,7 @@ exports.convertVideo = async (req, res) => {
     });
 
     // 4. Set Headers for Immediate Native Download
-    const mimeTypes = {
-      'mp3': 'audio/mpeg',
-      'm4a': 'audio/mp4',
-      'webm': 'audio/webm',
-      'mp4': 'video/mp4',
-      'opus': 'audio/opus',
-      'ogg': 'audio/ogg'
-    };
-
-    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(filename)}"`);
-    res.setHeader('Content-Type', mimeTypes[finalFormat] || 'application/octet-stream');
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    setupConvertResponse(res, filename, finalFormat);
     
     // 5. Spawn Stream Download
     const videoProcess = streamDownload(
@@ -425,12 +434,62 @@ exports.convertVideo = async (req, res) => {
   }
 };
 
-function cleanupFiles(...paths) {
-  paths.forEach(p => {
-    if (p && fs.existsSync(p)) {
-      fs.unlink(p, () => {});
+async function processBackgroundTracks(tracks, clientId) {
+    let successCount = 0;
+    let skipCount = 0;
+
+    console.log(`[Seeder] Background Queue Started. Tracks to process: ${tracks.length}`);
+
+    for (const track of tracks) {
+        try {
+            // SUPER RESOLVER: Check all possible locations for the track ID or URL
+            const trackId = track.id || 
+                           (track.uri && track.uri.includes(':track:') ? track.uri.split(':').pop() : null) ||
+                           (track.url && track.url.includes('track/') ? track.url.split('track/').pop().split('?')[0] : null);
+
+            const trackUrl = track.external_urls?.spotify || 
+                           track.url || 
+                           (trackId ? `https://open.spotify.com/track/${trackId}` : null);
+
+            if (!trackUrl) {
+                console.warn(`[Seeder] Could not resolve URL for: "${track.name || 'Unknown'}" | Keys: ${Object.keys(track).join(', ')}`);
+                continue;
+            }
+
+            console.log(`[Seeder] Analyzing: "${track.name || 'Unknown'}"`);
+            
+            // The resolver handles caching and ISRC logic automatically
+            const result = await resolveSpotifyToYoutube(trackUrl, [], (status, progress, data) => {
+                if (clientId) sendEvent(clientId, { status: 'seeding', subStatus: `Scanning: ${track.name}`, details: data.details });
+            });
+
+            // Only save to brain if it's ISRC verified and not already there
+            if (result && result.isIsrcMatch && !result.fromBrain) {
+                const info = await getVideoInfo(result.targetUrl);
+                const uniqueFormats = processVideoFormats(info);
+                const audioFormats = processVideoFormats(info);
+
+                await saveToBrain(trackUrl, {
+                    ...result,
+                    cover: result.imageUrl,
+                    formats: uniqueFormats,
+                    audioFormats: audioFormats
+                });
+                successCount++;
+                console.log(`[Seeder] [OK] "${track.name}" locked into Permanent Memory.`);
+            } else {
+                skipCount++;
+                const reason = result?.fromBrain ? 'Already in Brain' : 'No ISRC match found';
+                console.log(`[Seeder] [SKIP] "${track.name}" (${reason})`);
+            }
+
+            // ANTI-BAN: Wait 5 seconds between tracks
+            await new Promise(r => setTimeout(r, 5000));
+        } catch (error) {
+            console.error(`[Seeder] [ERROR] Track processing failed:`, error.message);
+        }
     }
-  });
+    console.log(`[Seeder] MISSION COMPLETED. Added: ${successCount} | Skipped: ${skipCount}`);
 }
 
 exports.seedIntelligence = async (req, res) => {
@@ -472,63 +531,9 @@ exports.seedIntelligence = async (req, res) => {
         });
 
         // Background Processor
-        (async () => {
-            let successCount = 0;
-            let skipCount = 0;
-
-            console.log(`[Seeder] Background Queue Started. Tracks to process: ${tracks.length}`);
-
-            for (const track of tracks) {
-                try {
-                    // SUPER RESOLVER: Check all possible locations for the track ID or URL
-                    const trackId = track.id || 
-                                   (track.uri && track.uri.includes(':track:') ? track.uri.split(':').pop() : null) ||
-                                   (track.url && track.url.includes('track/') ? track.url.split('track/').pop().split('?')[0] : null);
-
-                    const trackUrl = track.external_urls?.spotify || 
-                                   track.url || 
-                                   (trackId ? `https://open.spotify.com/track/${trackId}` : null);
-
-                    if (!trackUrl) {
-                        console.warn(`[Seeder] Could not resolve URL for: "${track.name || 'Unknown'}" | Keys: ${Object.keys(track).join(', ')}`);
-                        continue;
-                    }
-
-                    console.log(`[Seeder] Analyzing: "${track.name || 'Unknown'}"`);
-                    
-                    // The resolver handles caching and ISRC logic automatically
-                    const result = await resolveSpotifyToYoutube(trackUrl, [], (status, progress, data) => {
-                        if (clientId) sendEvent(clientId, { status: 'seeding', subStatus: `Scanning: ${track.name}`, details: data.details });
-                    });
-
-                    // Only save to brain if it's ISRC verified and not already there
-                    if (result && result.isIsrcMatch && !result.fromBrain) {
-                        const info = await getVideoInfo(result.targetUrl);
-                        const uniqueFormats = processVideoFormats(info);
-                        const audioFormats = processAudioFormats(info);
-
-                        await saveToBrain(trackUrl, {
-                            ...result,
-                            cover: result.imageUrl,
-                            formats: uniqueFormats,
-                            audioFormats: audioFormats
-                        });
-                        successCount++;
-                        console.log(`[Seeder] [OK] "${track.name}" locked into Permanent Memory.`);
-                    } else {
-                        skipCount++;
-                        const reason = result?.fromBrain ? 'Already in Brain' : 'No ISRC match found';
-                        console.log(`[Seeder] [SKIP] "${track.name}" (${reason})`);
-                    }
-
-                    // ANTI-BAN: Wait 5 seconds between tracks
-                    await new Promise(r => setTimeout(r, 5000));
-                } catch (error) {
-                    console.error(`[Seeder] [ERROR] Track processing failed:`, error.message);
-                }
-            }
-            console.log(`[Seeder] MISSION COMPLETED. Added: ${successCount} | Skipped: ${skipCount}`);
-        })();
+        processBackgroundTracks(tracks, clientId).catch(err => {
+            console.error('[Seeder] Background Process Crashed:', err.message);
+        });
 
     } catch (err) {
         console.error('[Seeder] FATAL:', err.message);

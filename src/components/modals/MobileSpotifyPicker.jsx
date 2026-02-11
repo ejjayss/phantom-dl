@@ -15,6 +15,25 @@ import {
 import { createPortal } from 'react-dom';
 import FormatIcon from '../../assets/icons/FormatIcon.jsx';
 
+const getSpotifyOptions = (videoData) => {
+  if (!videoData) return [];
+  let currentOptions = videoData.audioFormats || [];
+  const hasMp3 = currentOptions.some(o => o.format_id === 'mp3');
+
+  if (!hasMp3) {
+    const mp3Option = {
+      format_id: 'mp3',
+      quality: 'High Quality',
+      filesize: currentOptions[0]?.filesize || 0,
+      extension: 'mp3',
+      fps: 'FAST',
+      note: 'Universal Compatibility'
+    };
+    currentOptions = [mp3Option, ...currentOptions];
+  }
+  return currentOptions;
+};
+
 const MobileSpotifyPicker = ({ isOpen, onClose, videoData, onSelect }) => {
   const [options, setOptions] = useState([]);
   const [selectedQualityId, setSelectedQualityId] = useState('');
@@ -30,26 +49,7 @@ const MobileSpotifyPicker = ({ isOpen, onClose, videoData, onSelect }) => {
   const audioRef = useRef(null);
 
   useEffect(() => {
-    if (!videoData) return;
-
-    let currentOptions = videoData.audioFormats || [];
-
-    // Manually inject MP3 option for Audio Mode
-    const hasMp3 = currentOptions.some(o => o.format_id === 'mp3');
-
-    if (!hasMp3) {
-      const mp3Option = {
-        format_id: 'mp3',
-        quality: 'High Quality',
-        filesize: currentOptions[0]?.filesize || 0,
-        extension: 'mp3',
-        fps: 'FAST',
-        note: 'Universal Compatibility'
-      };
-      currentOptions = [mp3Option, ...currentOptions];
-    }
-
-    setOptions(currentOptions);
+    setOptions(getSpotifyOptions(videoData));
   }, [videoData]);
 
   useEffect(() => {
@@ -161,22 +161,12 @@ const MobileSpotifyPicker = ({ isOpen, onClose, videoData, onSelect }) => {
 
               <div className='relative z-10 flex items-center gap-5 sm:gap-8'>
                 {/* Rotating Vinyl Disc */}
-                <div
-                  className='relative shrink-0 cursor-pointer group/disc focus:outline-none focus:ring-2 focus:ring-cyan-400 rounded-full'
-                  role='button'
-                  tabIndex={0}
+                <button
+                  className='relative shrink-0 cursor-pointer group/disc focus:outline-none focus:ring-2 focus:ring-cyan-400 rounded-full appearance-none border-none bg-transparent p-0 m-0'
                   onClick={() => {
                     if (isPlaying) audioRef.current.pause();
                     else audioRef.current.play();
                     setIsPlaying(!isPlaying);
-                  }}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      if (isPlaying) audioRef.current.pause();
-                      else audioRef.current.play();
-                      setIsPlaying(!isPlaying);
-                    }
                   }}
                   aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
                 >
@@ -200,7 +190,7 @@ const MobileSpotifyPicker = ({ isOpen, onClose, videoData, onSelect }) => {
                   <div className='absolute inset-0 flex items-center justify-center pointer-events-none z-30'>
                     <div className='w-4 h-4 bg-gray-900 rounded-full border-2 border-white/5 shadow-inner' />
                   </div>
-                </div>
+                </button>
 
                 {/* Metadata & Secondary Controls */}
                 <div className='flex-1 min-w-0'>
