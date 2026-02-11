@@ -99,8 +99,14 @@ async function expandShortUrl(url) {
         
         if (!isBili && !isFb) return url;
 
-        // Reconstruct to satisfy static analysis
-        const safeUrl = `${parsed.protocol}//${parsed.hostname}${parsed.pathname}${parsed.search}`;
+        const base = isBili ? 'https://bili.im' : 'https://www.facebook.com';
+        
+        // Use a strict whitelist of allowed characters for the path and query string
+        // This is safer than a blacklist and should satisfy static analysis
+        const safePath = parsed.pathname.match(/^[a-zA-Z0-9\/\-_]+$/) ? parsed.pathname : '/';
+        const safeSearch = parsed.search.match(/^[a-zA-Z0-9\?&=%\-_]+$/) ? parsed.search : '';
+        
+        const safeUrl = `${base}${safePath}${safeSearch}`;
 
         const res = await axios.head(safeUrl, { 
             maxRedirects: 5,
