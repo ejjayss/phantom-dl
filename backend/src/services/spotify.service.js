@@ -227,8 +227,18 @@ async function searchDeezer(query) {
     return res.json();
 }
 
-async function fetchIsrcFromDeezer(title, artist) {
+async function fetchIsrcFromDeezer(title, artist, isrc = null, targetDurationMs = 0) {
     try {
+        // 1. If ISRC is provided, use the direct ISRC lookup (100% Accurate)
+        if (isrc) {
+            const res = await fetch(`https://api.deezer.com/track/isrc:${isrc}`);
+            const data = await res.json();
+            if (data && !data.error && data.preview) {
+                return { isrc: data.isrc || isrc, preview: data.preview };
+            }
+        }
+
+        // 2. Fallback to Search by Title/Artist
         let searchData = await searchDeezer(`artist:"${artist}" track:"${title}"`);
 
         if (!searchData.data || searchData.data.length === 0) {
@@ -241,20 +251,22 @@ async function fetchIsrcFromDeezer(title, artist) {
             searchData = await searchDeezer(`${cleanTitle} ${artist}`);
         }
 
-        if (!searchData.data || searchData.data.length === 0) {
-            searchData = await searchDeezer(cleanTitle);
-            if (searchData.data && searchData.data.length > 0) {
-                const best = searchData.data.find(t => 
-                    t.artist.name.toLowerCase().includes(artist.toLowerCase()) || 
-                    artist.toLowerCase().includes(t.artist.name.toLowerCase())
-                );
-                searchData.data = best ? [best] : []; 
-            }
-        }
-
         if (searchData.data && searchData.data.length > 0) {
-            const trackId = searchData.data[0].id;
-            const preview = searchData.data[0].preview;
+            // Find the best match by comparing artist and duration
+            const best = searchData.data.find(t => {
+                const artistMatch = t.artist.name.toLowerCase().includes(artist.toLowerCase()) || 
+                                   artist.toLowerCase().includes(t.artist.name.toLowerCase());
+                const durationMatch = targetDurationMs > 0 ? Math.abs((t.duration * 1000) - targetDurationMs) < 5000 : true;
+                return artistMatch && durationMatch;
+            }) || searchData.data[0];
+
+            const trackId = best.id;
+            const preview = best.preview;
+            
+            // Only return if it's a plausible match
+            const durationDiff = targetDurationMs > 0 ? Math.abs((best.duration * 1000) - targetDurationMs) : 0;
+            if (targetDurationMs > 0 && durationDiff > 10000) return null; // Too different
+
             const detailRes = await fetch(`https://api.deezer.com/track/${trackId}`);
             const detailData = await detailRes.json();
             return { isrc: detailData.isrc || null, preview: preview || null };
@@ -263,16 +275,27 @@ async function fetchIsrcFromDeezer(title, artist) {
     return null;
 }
 
-async function fetchIsrcFromItunes(title, artist) {
+async function fetchIsrcFromItunes(title, artist, isrc = null, targetDurationMs = 0) {
     try {
-        const query = `${title} ${artist}`;
+        const query = isrc || `${title} ${artist}`;
         const searchUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&limit=5&entity=song`;
         const res = await fetch(searchUrl);
         const data = await res.json();
+        
         if (data.results && data.results.length > 0) {
+            // If we searched by name, find the closest duration match
+            const best = targetDurationMs > 0 
+                ? data.results.sort((a, b) => 
+                    Math.abs(a.trackTimeMillis - targetDurationMs) - Math.abs(b.trackTimeMillis - targetDurationMs)
+                  )[0]
+                : data.results[0];
+
+            // Verify the match isn't wildly different
+            if (targetDurationMs > 0 && Math.abs(best.trackTimeMillis - targetDurationMs) > 10000) return null;
+
             return { 
-                isrc: data.results[0].isrc || null,
-                preview: data.results[0].previewUrl || null 
+                isrc: best.isrc || null,
+                preview: best.previewUrl || null 
             };
         }
     } catch (err) {}
@@ -394,7 +417,7 @@ async function priorityRace(candidates, targetDurationMs, onSettle = () => {}) {
         const settle = (match, reason = '') => {
             if (isSettled) return;
             isSettled = true;
-            onSettle();
+            onSettle(reason);
             if (graceTimer) clearTimeout(graceTimer);
             resolve(match);
         };
@@ -460,11 +483,11 @@ async function checkBrainCache(cleanUrl, onProgress) {
                 try {
                     let fresh = await fetchPreviewUrlManually(cleanUrl);
                     if (!fresh) {
-                        const dData = await fetchIsrcFromDeezer(brainData.title, brainData.artist);
+                        const dData = await fetchIsrcFromDeezer(brainData.title, brainData.artist, brainData.isrc, brainData.duration);
                         fresh = dData?.preview;
                     }
                     if (!fresh) {
-                        const iData = await fetchIsrcFromItunes(brainData.title, brainData.artist);
+                        const iData = await fetchIsrcFromItunes(brainData.title, brainData.artist, brainData.isrc, brainData.duration);
                         fresh = iData?.preview;
                     }
                     if (fresh) brainData.previewUrl = fresh;
@@ -520,6 +543,9 @@ function checkIsrcMatchSwitch(bestMatch, isrcMatch, threshold = 2000) {
 }
 
 async function runPriorityRace(videoURL, metadata, cookieArgs, onProgress, soundchartsPromise = null) {
+    const startTime = Date.now();
+    const getElapsed = () => ((Date.now() - startTime) / 1000).toFixed(1);
+    
     const candidates = [];
     let raceSettled = false;
 
@@ -527,42 +553,81 @@ async function runPriorityRace(videoURL, metadata, cookieArgs, onProgress, sound
         if (!raceSettled) onProgress(status, progress, extra);
     };
 
+    console.log(`[Quantum Race] [+${getElapsed()}s] Starting parallel engines...`);
+    onProgress('fetching_info', 25, { 
+        subStatus: 'Quantum Race: Initiating Engine...', 
+        details: 'RACE_ENGINE: PARALLEL_SEARCH_ACTIVE' 
+    });
+
     const odesliPromise = fetchFromOdesli(videoURL).then(async (res) => {
-        if (!res || raceSettled) return null;
+        const elapsed = getElapsed();
+        if (!res) {
+            console.log(`[Quantum Race] [+${elapsed}s] Odesli: No direct link found.`);
+            return null;
+        }
+        if (raceSettled) return null;
+        console.log(`[Quantum Race] [+${elapsed}s] Odesli: Match found, verifying with yt-dlp...`);
         safeProgress('fetching_info', 30, { details: 'LINKER: CONSULTING_ODESLI_AGGREGATOR' });
         const info = await getVideoInfo(res.targetUrl, cookieArgs);
+        console.log(`[Quantum Race] [+${getElapsed()}s] Odesli: Match verified.`);
         safeProgress('fetching_info', 35, { details: 'LINKER: ODESLI_MATCH_VERIFIED' });
         return { url: res.targetUrl, info, diff: Math.abs((info.duration * 1000) - metadata.duration) };
     }).catch(() => null);
     candidates.push({ type: 'Odesli', priority: 1, promise: odesliPromise });
 
     const isrcPromise = (async () => {
-        const sData = soundchartsPromise ? await soundchartsPromise : null;
-        const dDataPromise = !metadata.isrc || !metadata.previewUrl ? fetchIsrcFromDeezer(metadata.title, metadata.artist) : Promise.resolve(null);
-        const iDataPromise = !metadata.isrc ? fetchIsrcFromItunes(metadata.title, metadata.artist) : Promise.resolve(null);
-        const [dData, iData] = await Promise.all([dDataPromise, iDataPromise]);
+        // 1. Determine ISRC immediately or wait for Soundcharts (P0 Hunter)
+        let isrc = metadata.isrc;
+        
+        if (!isrc && soundchartsPromise) {
+            const sData = await soundchartsPromise;
+            isrc = sData?.isrc;
+            if (isrc) {
+                metadata.isrc = isrc;
+                console.log(`[Quantum Race] [+${getElapsed()}s] ISRC found via Soundcharts.`);
+            }
+        }
 
-        const isrc = metadata.isrc || sData?.isrc || dData?.isrc || iData?.isrc;
+        // 2. Start Preview/Metadata fallback in background (Shadow Engine - non-blocking)
+        const fallbackTask = (async () => {
+            const dDataPromise = !metadata.isrc || !metadata.previewUrl ? fetchIsrcFromDeezer(metadata.title, metadata.artist, metadata.isrc, metadata.duration) : Promise.resolve(null);
+            const iDataPromise = !metadata.isrc ? fetchIsrcFromItunes(metadata.title, metadata.artist, metadata.isrc, metadata.duration) : Promise.resolve(null);
+            const [dData, iData] = await Promise.all([dDataPromise, iDataPromise]);
+            
+            metadata.isrc = metadata.isrc || dData?.isrc || iData?.isrc;
+            metadata.previewUrl = metadata.previewUrl || dData?.preview || iData?.preview || null;
+            return metadata.isrc;
+        })();
+
+        // 3. If we still don't have ISRC, wait for fallbacks
+        if (!isrc) {
+            console.log(`[Quantum Race] [+${getElapsed()}s] ISRC: Waiting for external registry fallbacks...`);
+            isrc = await fallbackTask;
+        }
+
+        const elapsed = getElapsed();
         if (isrc) {
+            console.log(`[Quantum Race] [+${elapsed}s] ISRC Identified: ${isrc}`);
             safeProgress('fetching_info', 40, { details: `ISRC_IDENTIFIED: ${isrc}` });
-            metadata.isrc = isrc;
+        } else {
+            console.log(`[Quantum Race] [+${elapsed}s] ISRC: Not found in any registry.`);
+            return null;
         }
 
-        if (sData) {
-            metadata.audioFeatures = sData.audioFeatures || metadata.audioFeatures;
-            if (!metadata.imageUrl) metadata.imageUrl = sData.imageUrl;
-        }
-
-        metadata.previewUrl = metadata.previewUrl || dData?.preview || iData?.preview || null;
-        if (!isrc) return null;
-
+        console.log(`[Quantum Race] [+${getElapsed()}s] ISRC: Searching YouTube for fingerprint...`);
         safeProgress('fetching_info', 45, { details: 'SCANNER: RUNNING_FINGERPRINT_MATCH' });
         return searchOnYoutube(`"${isrc}"`, cookieArgs, metadata.duration);
     })();
     candidates.push({ type: 'ISRC', priority: 0, promise: isrcPromise });
 
     const aiPromise = refineSearchWithAI(metadata).then(ai => {
-        if (!ai?.query || raceSettled) return null;
+        const elapsed = getElapsed();
+        if (!ai?.query) {
+            console.log(`[Quantum Race] [+${elapsed}s] AI: Refinement failed.`);
+            return null;
+        }
+        if (raceSettled) return null;
+        console.log(`[Quantum Race] [+${elapsed}s] AI: Query reconstructed -> ${ai.query}`);
         safeProgress('fetching_info', 50, { details: 'AI: RECONSTRUCTING_OPTIMIZED_QUERY' });
         return searchOnYoutube(ai.query, cookieArgs, metadata.duration);
     });
@@ -571,13 +636,24 @@ async function runPriorityRace(videoURL, metadata, cookieArgs, onProgress, sound
     const cleanArtist = metadata.artist.replace(/\s+(Music|Band|Official|Topic|TV)\s*$/i, '').trim();
     if (cleanArtist && cleanArtist.toLowerCase() !== 'unknown artist') {
         const cleanPromise = searchOnYoutube(`${metadata.title} ${cleanArtist}`, cookieArgs, metadata.duration).then(res => {
-            if (res && !raceSettled) safeProgress('fetching_info', 55, { details: 'ENGINE: BROAD_SPECTRUM_MATCH' });
+            if (res && !raceSettled) {
+                console.log(`[Quantum Race] [+${getElapsed()}s] Clean Engine: Found plausible match.`);
+                safeProgress('fetching_info', 55, { details: 'ENGINE: BROAD_SPECTRUM_MATCH' });
+            }
             return res;
         });
         candidates.push({ type: 'Clean', priority: 2, promise: cleanPromise });
     }
 
-    let bestMatch = await priorityRace(candidates, metadata.duration, () => { raceSettled = true; });
+    let bestMatch = await priorityRace(candidates, metadata.duration, (reason) => { 
+        raceSettled = true; 
+        const elapsed = getElapsed();
+        console.log(`[Quantum Race] [+${elapsed}s] SETTLED: ${reason.toUpperCase()}`);
+        onProgress('fetching_info', 80, { 
+            subStatus: 'Race Completed.', 
+            details: `SETTLED: ${reason.toUpperCase().split(' ')[0]}` 
+        });
+    });
     
     const [isrcResult] = await Promise.all([
         isrcPromise,

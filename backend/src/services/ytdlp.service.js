@@ -222,14 +222,20 @@ function handleMp3Stream(url, formatId, cookieArgs, preFetchedInfo) {
 
     (async () => {
         try {
-            const info = preFetchedInfo || await getVideoInfo(url, cookieArgs);
-            const audioFormat = info.formats.find(f => f.format_id === formatId) || 
+            // OPTIMIZATION: If preFetchedInfo already has the format URL, skip the heavy info call
+            let audioFormat = preFetchedInfo?.formats?.find(f => f.format_id === formatId && f.url);
+            let info = preFetchedInfo;
+
+            if (!audioFormat) {
+                info = preFetchedInfo || await getVideoInfo(url, cookieArgs);
+                audioFormat = info.formats.find(f => f.format_id === formatId) || 
                               info.formats.filter(f => f.acodec !== 'none').sort((a,b) => (b.abr || 0) - (a.abr || 0))[0];
+            }
             
             if (!audioFormat?.url) throw new Error('No audio URL found');
 
-            const userAgent = info.http_headers?.['User-Agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-            const referer = info.http_headers?.['Referer'] || info.webpage_url || '';
+            const userAgent = info?.http_headers?.['User-Agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+            const referer = info?.http_headers?.['Referer'] || info?.webpage_url || '';
             
             const cookiesFile = cookieArgs.join(' ').includes('--cookies') ? cookieArgs[cookieArgs.indexOf('--cookies') + 1] : null;
             const cookieString = getNetscapeCookieString(cookiesFile, audioFormat.url);
@@ -261,6 +267,54 @@ function handleMp3Stream(url, formatId, cookieArgs, preFetchedInfo) {
     })();
 
     return proxy;
+}
+
+function handleDoublePipeStream(url, formatId, cookieArgs, userAgent, combinedStdout, eventBus, proxy) {
+    console.log(`[Stream] Double-Pipe Mode: yt-dlp -> ffmpeg (Bypassing Auth/403)`);
+    
+    const ytdlpArgs = [
+        ...cookieArgs, '--user-agent', userAgent, ...COMMON_ARGS,
+        '--cache-dir', CACHE_DIR, '-f', formatId || 'best', '-o', '-', url
+    ];
+    
+    const ytdlpProc = spawn('yt-dlp', ytdlpArgs);
+    const ffmpegProc = spawn('ffmpeg', [
+        '-hide_banner', '-loglevel', 'error',
+        '-i', 'pipe:0',
+        '-c', 'copy',
+        '-bsf:a', 'aac_adtstoasc', // CRITICAL: Fixes malformed AAC bitstream errors
+        '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'
+    ]);
+
+    // Safe Piping with EPIPE protection
+    ytdlpProc.stdout.on('data', (chunk) => {
+        if (ffmpegProc.stdin.writable) {
+            ffmpegProc.stdin.write(chunk);
+        }
+    });
+
+    ytdlpProc.stdout.on('end', () => {
+        if (ffmpegProc.stdin.writable) ffmpegProc.stdin.end();
+    });
+
+    ffmpegProc.stdout.pipe(combinedStdout);
+    
+    ytdlpProc.stderr.on('data', (d) => {
+        const msg = d.toString().trim();
+        if (msg && !msg.includes('[download]')) console.error(`[ytdlp-pipe] ${msg}`);
+    });
+
+    ffmpegProc.stderr.on('data', (d) => {
+        const msg = d.toString();
+        if (!msg.includes('frame=') && msg.trim()) console.error(`[ffmpeg-pipe] ${msg.trim()}`);
+    });
+
+    ffmpegProc.on('close', (code) => eventBus.emit('close', code));
+    
+    proxy.kill = () => {
+        if (ytdlpProc.exitCode === null) ytdlpProc.kill('SIGKILL');
+        if (ffmpegProc.exitCode === null) ffmpegProc.kill('SIGKILL');
+    };
 }
 
 function handleVideoStream(url, formatId, cookieArgs, preFetchedInfo) {
@@ -326,52 +380,7 @@ function handleVideoStream(url, formatId, cookieArgs, preFetchedInfo) {
             const isReddit = url.includes('reddit.com');
 
             if ((isTiktok || isReddit) && videoHasAudio && !audioFormat.url) {
-                console.log(`[Stream] Double-Pipe Mode: yt-dlp -> ffmpeg (Bypassing Auth/403)`);
-                
-                const ytdlpArgs = [
-                    ...cookieArgs, '--user-agent', userAgent, ...COMMON_ARGS,
-                    '--cache-dir', CACHE_DIR, '-f', formatId || 'best', '-o', '-', url
-                ];
-                
-                const ytdlpProc = spawn('yt-dlp', ytdlpArgs);
-                const ffmpegProc = spawn('ffmpeg', [
-                    '-hide_banner', '-loglevel', 'error',
-                    '-i', 'pipe:0',
-                    '-c', 'copy',
-                    '-bsf:a', 'aac_adtstoasc', // CRITICAL: Fixes malformed AAC bitstream errors
-                    '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'
-                ]);
-
-                // Safe Piping with EPIPE protection
-                ytdlpProc.stdout.on('data', (chunk) => {
-                    if (ffmpegProc.stdin.writable) {
-                        ffmpegProc.stdin.write(chunk);
-                    }
-                });
-
-                ytdlpProc.stdout.on('end', () => {
-                    if (ffmpegProc.stdin.writable) ffmpegProc.stdin.end();
-                });
-
-                ffmpegProc.stdout.pipe(combinedStdout);
-                
-                ytdlpProc.stderr.on('data', (d) => {
-                    const msg = d.toString().trim();
-                    if (msg && !msg.includes('[download]')) console.error(`[ytdlp-pipe] ${msg}`);
-                });
-
-                ffmpegProc.stderr.on('data', (d) => {
-                    const msg = d.toString();
-                    if (!msg.includes('frame=') && msg.trim()) console.error(`[ffmpeg-pipe] ${msg.trim()}`);
-                });
-
-                ffmpegProc.on('close', (code) => eventBus.emit('close', code));
-                
-                proxy.kill = () => {
-                    if (ytdlpProc.exitCode === null) ytdlpProc.kill('SIGKILL');
-                    if (ffmpegProc.exitCode === null) ffmpegProc.kill('SIGKILL');
-                };
-                return;
+                return handleDoublePipeStream(url, formatId, cookieArgs, userAgent, combinedStdout, eventBus, proxy);
             }
 
             // FALLBACK TO MULTI-INPUT MUXING (YouTube/Facebook)
@@ -390,11 +399,18 @@ function handleVideoStream(url, formatId, cookieArgs, preFetchedInfo) {
                 ffmpegInputs.push('-i', audioFormat.url);
             }
 
+            let audioMap = ['-map', '0:a?'];
+            if (audioFormat.url) {
+                audioMap = ['-map', '1:a:0'];
+            } else if (videoHasAudio) {
+                audioMap = ['-map', '0:a:0'];
+            }
+
             const ffmpegArgs = [
                 '-hide_banner', '-loglevel', 'error',
                 ...ffmpegInputs, '-c', 'copy',
                 '-bsf:a', 'aac_adtstoasc', // CRITICAL: Fixes bitstream errors for ALL platforms
-                '-map', '0:v:0', ...(audioFormat.url ? ['-map', '1:a:0'] : (videoHasAudio ? ['-map', '0:a:0'] : ['-map', '0:a?'])),
+                '-map', '0:v:0', ...audioMap,
                 '-shortest', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'
             ];
 
