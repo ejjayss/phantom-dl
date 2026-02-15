@@ -7,7 +7,7 @@ const { spawn } = require('node:child_process');
 const videoRoutes = require('./src/routes/video.routes');
 
 const app = express();
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 8080;
 
 // Verify Secrets on Startup
 console.log('--- Environment Check ---');
@@ -70,7 +70,7 @@ if (fs.existsSync(distPath)) {
 }
 
 // Start server
-const server = app.listen(PORT, '0.0.0.0', () => {
+const server = app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
     
     // Log environment info
