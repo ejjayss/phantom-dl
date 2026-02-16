@@ -6,14 +6,17 @@ const handleSseMessage = (data, url, setStatus, setVideoData, setIsPickerOpen, s
   
   if (data.metadata_update) {
     const isSpotify = url.toLowerCase().includes('spotify.com');
+    const update = data.metadata_update;
     setVideoData(prev => {
       const wasAlreadyFull = prev?.isPartial === false;
-      const isNowFull = data.metadata_update.isFullData === true;
+      const isNowFull = update.isFullData === true;
       return {
         ...prev,
-        ...data.metadata_update,
+        ...update,
+        thumbnail: update.cover || update.thumbnail || prev?.thumbnail || prev?.cover,
+        cover: update.cover || update.thumbnail || prev?.cover || prev?.thumbnail,
         isPartial: !wasAlreadyFull && !isNowFull,
-        spotifyMetadata: isSpotify ? (prev?.spotifyMetadata || data.metadata_update || true) : null
+        spotifyMetadata: isSpotify ? (prev?.spotifyMetadata || update || true) : null
       };
     });
     setTimeout(() => setIsPickerOpen(true), 0);
@@ -296,7 +299,7 @@ export const useMediaConverter = () => {
             setLoading(false);
             setStatus('completed');
             eventSource.close();
-          }, 800);
+          }, 100);
         }
       } catch (e) {
         console.error(e);
@@ -332,9 +335,21 @@ export const useMediaConverter = () => {
 
       // ALWAYS USE POST FOR ALL FORMATS
       // This avoids URI_TOO_LONG errors when imageUrl is a large base64 string (common in Super Brain hits)
+      // Use an iframe-based download to prevent the main window from navigating
+      // and triggering the TLS redirect error on Koyeb.
+      let downloadFrame = document.getElementById('download-frame');
+      if (!downloadFrame) {
+        downloadFrame = document.createElement('iframe');
+        downloadFrame.id = 'download-frame';
+        downloadFrame.name = 'download-frame'; // CRITICAL: Form target looks for NAME, not ID
+        downloadFrame.style.display = 'none';
+        document.body.appendChild(downloadFrame);
+      }
+
       const form = document.createElement('form');
       form.method = 'POST';
       form.action = `${BACKEND_URL}/convert`;
+      form.target = 'download-frame'; // Matches the iframe's name attribute
 
       queryParams.forEach((value, key) => {
         const input = document.createElement('input');
@@ -347,6 +362,9 @@ export const useMediaConverter = () => {
       document.body.appendChild(form);
       form.submit();
       form.remove();
+      
+      // Instantly move progress past the "fetching" limit to show activity
+      setTargetProgress(98);
     } catch (err) {
       setError(err.message || 'An unexpected error occurred');
       setLoading(false);
