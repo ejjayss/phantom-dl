@@ -7,37 +7,28 @@ const { spawn } = require('node:child_process');
 const videoRoutes = require('./src/routes/video.routes');
 
 const app = express();
-const PORT = process.env.PORT || 8080;
+const PORT = process.env.PORT || 8000;
 
-// Verify Secrets on Startup
-console.log('--- Environment Check ---');
-console.log(`COOKIES_URL: ${process.env.COOKIES_URL ? '✅ LOADED' : '❌ MISSING'}`);
-console.log(`GEMINI_API_KEY: ${process.env.GEMINI_API_KEY ? '✅ LOADED' : '❌ MISSING'}`);
-console.log(`GROQ_API_KEY: ${process.env.GROQ_API_KEY ? '✅ LOADED' : '❌ MISSING'}`);
-
-// DNS Pre-flight Check
-require('node:dns').lookup('google.com', (err, addr) => {
-    console.log(`DNS google.com: ${err ? '❌ FAILED' : '✅ ' + addr}`);
-});
-require('node:dns').lookup('youtube.com', (err, addr) => {
-    console.log(`DNS youtube.com: ${err ? '❌ FAILED' : '✅ ' + addr}`);
-});
-console.log('-------------------------');
-
-// Middleware
-app.use(cors());
-app.options('/*path', cors()); // Enable pre-flight for all routes
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ limit: '10mb', extended: true }));
-
-// Localtunnel/Ngrok Bypass Middleware
+// 1. Logging Middleware
 app.use((req, res, next) => {
-    res.setHeader('bypass-tunnel-reminder', 'true');
-    res.setHeader('ngrok-skip-browser-warning', 'true');
+    console.log(`[${new Date().toLocaleTimeString()}] ${req.method} ${req.url}`);
     next();
 });
 
-// Ensure directories exist
+// 2. Pure CORS
+app.use(cors({
+    origin: true,
+    credentials: true
+}));
+
+// 3. Body Parsers
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ limit: '10mb', extended: true }));
+
+// 4. Health Check
+app.get('/ping', (req, res) => res.status(200).send('pong'));
+
+// 5. Ensure directories exist
 const TEMP_DIR = path.join(__dirname, 'temp');
 const CACHE_DIR = path.join(TEMP_DIR, 'yt-dlp-cache');
 
@@ -47,8 +38,11 @@ const CACHE_DIR = path.join(TEMP_DIR, 'yt-dlp-cache');
     }
 });
 
-// Routes
+// 6. Routes
 app.use('/', videoRoutes);
+
+// 7. Health Check / Root Fallback
+app.get('/health', (req, res) => res.status(200).json({ status: 'ok', port: PORT }));
 
 // Serve Frontend Static Files
 const distPath = path.join(__dirname, 'dist');
