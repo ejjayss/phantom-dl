@@ -317,19 +317,27 @@ async function fetchFromOdesli(spotifyUrl) {
     } catch (err) { return null; }
 }
 
-async function searchOnYoutube(query, cookieArgs, targetMetadata, onEarlyDispatch = null, skipPlayerOptimization = false) {
+async function searchOnYoutube(query, cookieArgs, targetMetadata, onEarlyDispatch = null, skipPlayerOptimization = false, signal = null) {
     const cleanQuery = query.replace(/on Spotify/g, '').replace(/-/g, ' ').trim();
     const targetDurationMs = targetMetadata?.duration || 0;
     const optimizationArgs = skipPlayerOptimization ? 'youtube:player_client=web_safari,android_vr,tv' : 'youtube:player_client=web_safari,android_vr,tv;player_skip=configs,webpage,js-variables';
     const args = [...cookieArgs, '--dump-json', '--quiet', '--no-playlist', ...COMMON_ARGS, '--extractor-args', optimizationArgs, '--cache-dir', CACHE_DIR, `ytsearch1:${cleanQuery}`];
 
-    await acquireLock(0.5);
+    await acquireLock(1); // Take full lock
     return new Promise((resolve) => {
         const searchProcess = spawn('yt-dlp', args);
+        
+        if (signal) {
+            signal.addEventListener('abort', () => {
+                if (searchProcess.exitCode === null) searchProcess.kill('SIGKILL');
+                resolve(null);
+            });
+        }
+
         let output = '';
         searchProcess.stdout.on('data', (data) => { output += data.toString(); });
         searchProcess.on('close', (code) => {
-            releaseLock(0.5);
+            releaseLock(1);
             if (code !== 0 || !output) { if (query.includes('US') || query.includes('PH')) { console.log(`[Quantum Race] ISRC Search yielded 0 results.`); } return resolve(null); }
             try {
                 const info = JSON.parse(output);
@@ -373,6 +381,13 @@ async function priorityRace(candidates, metadata, onProgress, getElapsed, settle
             }
             console.log(`[Quantum Race] [+${getElapsed()}s] Early Dispatch: "${metadata.title}"`);
             onProgress('fetching_info', 85, { subStatus: 'Mapping Authoritative Stream...', details: `PRE_SYNC: ${c.type}_ENGINE_MATCH_FOUND`, metadata_update: { title: metadata.title, artist: metadata.artist, cover: metadata.imageUrl, thumbnail: metadata.imageUrl } });
+            
+            // HIGH-CONFIDENCE EARLY SETTLEMENT: Drift < 2s is a "Perfect Match"
+            if (result.diff < 2000) {
+                settle({ ...result, type: c.type, priority: c.priority }, `${c.type} (Perfect Match)`);
+                return;
+            }
+
             if (c.priority === 0) {
                 settle({ ...result, type: c.type, priority: c.priority }, `${c.type} (P0) match`);
             } else if (!bestMatch || c.priority < bestMatch.priority || (c.priority === bestMatch.priority && result.diff < bestMatch.diff)) {
@@ -474,29 +489,27 @@ function checkIsrcMatchSwitch(bestMatch, isrcMatch, threshold = 2000) {
 
 async function runPriorityRace(videoURL, metadata, cookieArgs, onProgress, soundchartsPromise = null) {
     const startTime = Date.now(), getElapsed = () => ((Date.now() - startTime) / 1000).toFixed(1), candidates = [];
+    const raceController = new AbortController();
+    const { signal } = raceController;
+    
     let raceSettled = false;
     const safeProgress = (status, progress, extra) => { if (!raceSettled) { onProgress(status, progress, extra); } };
-    console.log(`[Quantum Race] [+${getElapsed()}s] Starting parallel engines...`);
-    onProgress('fetching_info', 25, { subStatus: 'Spawning Multi-Source Search Threads...', details: 'THREADS: ODESLI, ISRC, SEMANTIC' });
-    const odesliPromise = fetchFromOdesli(videoURL).then(async (res) => {
-        if (!res || raceSettled) { return null; }
-        safeProgress('fetching_info', 30, { details: 'LINKER: CONSULTING_ODESLI_AGGREGATOR', metadata_update: { title: metadata.title, artist: metadata.artist, cover: metadata.imageUrl || res.thumbnailUrl } });
-        const info = await getVideoInfo(res.targetUrl, cookieArgs);
-        const drift = Math.abs((info.duration * 1000) - metadata.duration);
-        console.log(`[Quantum Race] [+${getElapsed()}s] Odesli: Match verified. Drift: ${(drift/1000).toFixed(1)}s`);
-        return { url: res.targetUrl, info, diff: drift };
-    }).catch(() => null);
-    candidates.push({ type: 'Odesli', priority: 1, promise: odesliPromise });
+    
+    console.log(`[Quantum Race] [+${getElapsed()}s] Starting staggered engines (ISRC prioritized)...`);
+    onProgress('fetching_info', 25, { subStatus: 'Staging Multi-Source Search...', details: 'THREADS: ISRC_FIRST_STRATEGY_ACTIVE' });
+    
+    // Engine 1: ISRC (Start IMMEDIATELY - High Priority)
     const isrcPromise = (async () => {
+        if (raceSettled) return null;
+
         let isrc = metadata.isrc || (soundchartsPromise ? (await soundchartsPromise)?.isrc : null);
         
-        // Always try to get a preview if missing, or find ISRC
+        // Fetch ISRC/Preview if missing
         if (!isrc || !metadata.previewUrl) {
             const [dData, iData] = await Promise.all([
                 fetchIsrcFromDeezer(metadata.title, metadata.artist, isrc || metadata.isrc, metadata.duration),
                 fetchIsrcFromItunes(metadata.title, metadata.artist, isrc || metadata.isrc, metadata.duration)
             ]);
-            
             const newPreview = dData?.preview || iData?.preview;
             if (newPreview && !metadata.previewUrl) { 
                 onProgress('fetching_info', 25, { metadata_update: { previewUrl: newPreview } }); 
@@ -505,28 +518,75 @@ async function runPriorityRace(videoURL, metadata, cookieArgs, onProgress, sound
             if (!isrc) isrc = dData?.isrc || iData?.isrc;
         }
 
-        if (!isrc) { return null; }
+        if (!isrc || raceSettled) { return null; }
         safeProgress('fetching_info', 40, { details: `ISRC_IDENTIFIED: ${isrc}` });
-        return searchOnYoutube(`"${isrc}"`, cookieArgs, metadata, (early) => safeProgress('fetching_info', 45, { metadata_update: { ...early, cover: metadata.imageUrl } }), true);
+        return searchOnYoutube(`"${isrc}"`, cookieArgs, metadata, (early) => safeProgress('fetching_info', 45, { metadata_update: { ...early, cover: metadata.imageUrl } }), true, signal);
     })();
     candidates.push({ type: 'ISRC', priority: 0, promise: isrcPromise });
-    const aiPromise = refineSearchWithAI(metadata).then(ai => {
+
+    // Engine 2: ODESLI (Wait 1.5s to let ISRC hook the network)
+    const odesliPromise = (async () => {
+        await new Promise(r => setTimeout(r, 1500));
+        if (!videoURL || raceSettled) return null;
+
+        const res = await fetchFromOdesli(videoURL);
+        if (!res || raceSettled) return null;
+
+        safeProgress('fetching_info', 30, { details: 'LINKER: CONSULTING_ODESLI_AGGREGATOR', metadata_update: { title: metadata.title, artist: metadata.artist, cover: metadata.imageUrl || res.thumbnailUrl } });
+        const info = await getVideoInfo(res.targetUrl, cookieArgs, false, signal);
+        const drift = Math.abs((info.duration * 1000) - metadata.duration);
+        return { url: res.targetUrl, info, diff: drift };
+    })();
+    candidates.push({ type: 'Odesli', priority: 1, promise: odesliPromise });
+    
+    // Engine 3 & 4: AI & Clean (Wait 6s+)
+    const aiPromise = (async () => {
+        await new Promise(r => setTimeout(r, 6000));
+        if (raceSettled) return null;
+        
+        const ai = await refineSearchWithAI(metadata);
         if (!ai?.query || raceSettled) { return null; }
         safeProgress('fetching_info', 50, { details: 'SEMANTIC_ENGINE: SYNTHESIZING_SEARCH_VECTORS' });
-        return searchOnYoutube(ai.query, cookieArgs, metadata, (early) => safeProgress('fetching_info', 50, { metadata_update: { ...early, cover: metadata.imageUrl } }));
-    });
+        return searchOnYoutube(ai.query, cookieArgs, metadata, (early) => safeProgress('fetching_info', 50, { metadata_update: { ...early, cover: metadata.imageUrl } }), false, signal);
+    })();
     candidates.push({ type: 'AI', priority: 2, promise: aiPromise });
+    
     const cleanArtist = metadata.artist.replace(/\s+(Music|Band|Official|Topic|TV)\s*$/i, '').trim();
-    if (cleanArtist && cleanArtist.toLowerCase() !== 'unknown artist') {
-        const cleanPromise = searchOnYoutube(`${metadata.title} ${cleanArtist}`, cookieArgs, metadata, (early) => safeProgress('fetching_info', 55, { metadata_update: { ...early, cover: metadata.imageUrl } })).then(res => { 
+    const cleanPromise = (async () => {
+        if (!cleanArtist || cleanArtist.toLowerCase() === 'unknown artist') return null;
+        await new Promise(r => setTimeout(r, 8500));
+        if (raceSettled) return null;
+
+        return searchOnYoutube(`${metadata.title} ${cleanArtist}`, cookieArgs, metadata, (early) => safeProgress('fetching_info', 55, { metadata_update: { ...early, cover: metadata.imageUrl } }), false, signal).then(res => { 
             if (res && !raceSettled) { safeProgress('fetching_info', 55, { details: 'ENGINE: BROAD_SPECTRUM_MATCH' }); }
             return res; 
         });
-        candidates.push({ type: 'Clean', priority: 2, promise: cleanPromise });
+    })();
+    if (cleanArtist) candidates.push({ type: 'Clean', priority: 2, promise: cleanPromise });
+
+    // Add a Safety Timeout for the entire race (45 seconds)
+    const raceTimeout = setTimeout(() => {
+        if (!raceSettled) raceController.abort('timeout');
+    }, 45000);
+
+    try {
+        const bestMatch = await priorityRace(candidates, metadata, onProgress, getElapsed, (reason) => { 
+            raceSettled = true; 
+            raceController.abort('settled'); // KILL ALL OTHER ENGINES IMMEDIATELY
+            clearTimeout(raceTimeout);
+            console.log(`[Quantum Race] [+${getElapsed()}s] SETTLED: ${reason.toUpperCase()}`); 
+            onProgress('fetching_info', 80, { subStatus: 'Race Completed.', details: `SETTLED: ${reason.toUpperCase().split(' ')[0]}` }); 
+        });
+        
+        const [isrcResult] = await Promise.all([isrcPromise, resolveSideTasks(videoURL, metadata)]);
+        return checkIsrcMatchSwitch(bestMatch, isrcResult);
+    } catch (err) {
+        raceSettled = true;
+        raceController.abort('error');
+        clearTimeout(raceTimeout);
+        console.warn(`[Quantum Race] Safety override triggered: ${err.message}`);
+        throw new Error('Search timed out or failed. Please try again.');
     }
-    const bestMatch = await priorityRace(candidates, metadata, onProgress, getElapsed, (reason) => { raceSettled = true; console.log(`[Quantum Race] [+${getElapsed()}s] SETTLED: ${reason.toUpperCase()}`); onProgress('fetching_info', 80, { subStatus: 'Race Completed.', details: `SETTLED: ${reason.toUpperCase().split(' ')[0]}` }); });
-    const [isrcResult] = await Promise.all([isrcPromise, resolveSideTasks(videoURL, metadata)]);
-    return checkIsrcMatchSwitch(bestMatch, isrcResult);
 }
 
 async function resolveSpotifyToYoutube(videoURL, cookieArgs = [], onProgress = () => {}) {
