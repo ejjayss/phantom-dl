@@ -230,24 +230,65 @@ exports.getStreamUrls = async (req, res) => {
     const info = await getVideoInfo(resolvedTargetURL, cookieArgs);
     console.log(`[StreamUrls] Info retrieved for: ${info.title}`);
 
-    const videoFormat = info.formats.find((f) => f.format_id === formatId);
-    const audioFormats = info.formats
-      .filter((f) => f.acodec !== "none" && (!f.vcodec || f.vcodec === "none"))
-      .sort((a, b) => (b.abr || 0) - (a.abr || 0));
-    const bestAudio = audioFormats[0];
+    // Filter for DIRECT media formats (No HLS, No DASH manifests)
+    const isDirect = (f) => 
+      f.url && 
+      f.protocol && 
+      !f.protocol.includes("m3u8") && 
+      !f.protocol.includes("manifest") &&
+      !f.url.includes(".m3u8");
 
-    console.log(`[StreamUrls] Video format found: ${!!videoFormat}`);
-    console.log(`[StreamUrls] Audio format found: ${!!bestAudio}`);
+    // Strictly prefer H.264 (avc1) for MP4 compatibility to allow "Instant Copy"
+    const availableVideoFormats = info.formats.filter(f => 
+      f.vcodec !== "none" && 
+      isDirect(f) &&
+      f.ext === "mp4" && 
+      f.vcodec.startsWith("avc1") &&
+      f.height <= 1080
+    ).sort((a, b) => b.height - a.height);
+
+    // If no MP4 H.264 found, fallback to WebM
+    const backupVideoFormats = info.formats.filter(f => 
+      f.vcodec !== "none" && 
+      isDirect(f) &&
+      f.ext === "webm" &&
+      f.height <= 1080
+    ).sort((a, b) => b.height - a.height);
+
+    const availableAudioFormats = info.formats.filter(f => 
+      f.acodec !== "none" && 
+      isDirect(f) &&
+      f.ext === "m4a"
+    ).sort((a, b) => b.abr - a.abr);
+
+    const selectedVideoFormat = availableVideoFormats[0] || backupVideoFormats[0];
+    const selectedAudioFormat = availableAudioFormats[0];
+
+    console.log(`[StreamUrls] Selected Video: ${selectedVideoFormat?.format_id || "NONE"} (Codec: ${selectedVideoFormat?.vcodec})`);
+    console.log(`[StreamUrls] Selected Audio: ${selectedAudioFormat?.format_id || "NONE"} (Codec: ${selectedAudioFormat?.acodec})`);
+
+
+    // Priority check for requested formatId, but still must be direct
+    const requestedVideoFormat = info.formats.find(f => 
+      f.format_id === formatId && 
+      isDirect(f) &&
+      f.vcodec !== "none"
+    );
+
+    const finalVideoFormat = (requestedVideoFormat && requestedVideoFormat.height <= 1080) ? requestedVideoFormat : selectedVideoFormat;
+
+    console.log(`[StreamUrls] Selected Video: ${finalVideoFormat?.format_id || "NONE"} (Protocol: ${finalVideoFormat?.protocol})`);
+    console.log(`[StreamUrls] Selected Audio: ${selectedAudioFormat?.format_id || "NONE"} (Protocol: ${selectedAudioFormat?.protocol})`);
 
     const response = {
-      videoUrl: videoFormat ? videoFormat.url : null,
-      audioUrl: bestAudio ? bestAudio.url : null,
+      videoUrl: finalVideoFormat ? finalVideoFormat.url : null,
+      audioUrl: selectedAudioFormat ? selectedAudioFormat.url : null,
       title: info.title,
       uploader: info.uploader,
       filename: getSanitizedFilename(
         info.title,
         info.uploader,
-        videoFormat?.ext || "mp4",
+        finalVideoFormat?.ext || "mp4", // Default to mp4 if no video format
         videoURL.includes("spotify.com"),
       ),
     };
