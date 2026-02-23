@@ -56,26 +56,43 @@ export const muxVideoAudio = async (
   });
 
   onProgress("downloading", 10, { subStatus: "Fetching Video Stream..." });
-  await ffmpeg.writeFile("video.mp4", await fetchFile(videoUrl, {}, fetchOptions));
+  const videoBlob = await fetchFile(videoUrl, {}, fetchOptions);
+  console.log(`[Muxer] Video stream downloaded: ${videoBlob.byteLength} bytes`);
+  await ffmpeg.writeFile("video.mp4", videoBlob);
 
   onProgress("downloading", 30, { subStatus: "Fetching Audio Stream..." });
-  await ffmpeg.writeFile("audio.mp4", await fetchFile(audioUrl, {}, fetchOptions));
+  const audioBlob = await fetchFile(audioUrl, {}, fetchOptions);
+  console.log(`[Muxer] Audio stream downloaded: ${audioBlob.byteLength} bytes`);
+  await ffmpeg.writeFile("audio.mp4", audioBlob);
 
   onProgress("downloading", 50, { subStatus: "Muxing Streams..." });
+  // Determine if re-encoding is necessary
+  // Input video is VP9 WebM, Input audio is AAC MP4.
+  // Output is desired to be MP4.
+  // Re-encode video to H.264 (libx264) for MP4 compatibility, copy audio.
   await ffmpeg.exec([
     "-i",
-    "video.mp4",
+    "video.mp4", // This is the webm (vp9) stream
     "-i",
-    "audio.mp4",
-    "-c",
-    "copy",
+    "audio.mp4", // This is the mp4 (aac) stream
+    "-c:v",
+    "libx264", // Re-encode video to h264 for MP4 compatibility
+    "-preset",
+    "fast", // Faster encoding, lower quality (can be tuned)
+    "-crf",
+    "23", // Constant Rate Factor (quality setting, 0-51, lower is better)
+    "-c:a",
+    "copy", // Copy audio stream
     "-map",
-    "0:v:0",
+    "0:v:0", // Map video from input 0
     "-map",
-    "1:a:0",
+    "1:a:0", // Map audio from input 1
+    "-f",
+    "mp4", // Explicitly set output format to MP4
     "-shortest",
     outputName,
   ]);
+  console.log(`[Muxer] FFmpeg exec result: ${execResult}`);
 
   const data = await ffmpeg.readFile(outputName);
   return new Blob([data.buffer], { type: "video/mp4" });
@@ -91,10 +108,12 @@ export const transcodeToMp3 = async (audioUrl, outputName, onProgress, onLog, fe
   });
 
   onProgress("downloading", 10, { subStatus: "Fetching Audio Stream..." });
-  await ffmpeg.writeFile("input_audio", await fetchFile(audioUrl, {}, fetchOptions));
+  const audioBlob = await fetchFile(audioUrl, {}, fetchOptions);
+  console.log(`[Muxer] Audio stream downloaded: ${audioBlob.byteLength} bytes`);
+  await ffmpeg.writeFile("input_audio", audioBlob);
 
   onProgress("downloading", 40, { subStatus: "Encoding MP3..." });
-  await ffmpeg.exec([
+  const execResult = await ffmpeg.exec([
     "-i",
     "input_audio",
     "-c:a",
@@ -103,6 +122,7 @@ export const transcodeToMp3 = async (audioUrl, outputName, onProgress, onLog, fe
     "192k",
     outputName,
   ]);
+  console.log(`[Muxer] FFmpeg exec result: ${execResult}`);
 
   const data = await ffmpeg.readFile(outputName);
   return new Blob([data.buffer], { type: "audio/mpeg" });
