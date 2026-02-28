@@ -72,13 +72,41 @@ const runFetchAction = (
   });
 };
 
+async function setupMuxInputs(libav, videoData, audioData) {
+  await libav.writeFile('video_in', videoData);
+  await libav.writeFile('audio_in', audioData);
+}
+
+function getMuxArgs(isWebm, outputName) {
+  const args = [
+    '-i', 'video_in',
+    '-i', 'audio_in',
+    '-c', 'copy',
+    '-map', '0:v:0',
+    '-map', '1:a:0',
+    '-shortest',
+    '-y'
+  ];
+
+  if (isWebm) {
+    args.push('-f', 'webm', outputName);
+  } else {
+    args.push(
+      '-f', 'mp4',
+      '-movflags', '+faststart',
+      outputName
+    );
+  }
+  return args;
+}
+
 export const muxVideoAudio = async (
   videoUrl,
   audioUrl,
   outputName,
   onProgress,
   onLog,
-  onChunk,
+  onChunk, // Keep for signature compatibility
   onReady
 ) => {
   if (onReady) onReady();
@@ -91,53 +119,29 @@ export const muxVideoAudio = async (
       runFetchAction(audioUrl, onProgress, 45, 75, 'Downloading Audio')
     ]);
 
-    onProgress('downloading', 80, { subStatus: 'Stitching Streams' });
+    onProgress('downloading', 80, { subStatus: 'Stitching Streams (Wait...)' });
     const isWebm = outputName.toLowerCase().endsWith('.webm');
     const internalOutputName = isWebm ? 'output.webm' : 'output.mp4';
 
-    await libav.writeFile('video_in', videoData);
-    await libav.writeFile('audio_in', audioData);
-    await libav.mkwriterdev(internalOutputName);
+    await setupMuxInputs(libav, videoData, audioData);
 
-    libav.onwrite = (name, pos, data) => {
-      if (name === internalOutputName && onChunk) {
-        onChunk(new Uint8Array(data.slice().buffer));
-      }
-    };
+    // Muxing to internal virtual filesystem (ensures seekability)
+    await libav.ffmpeg(getMuxArgs(isWebm, internalOutputName));
 
-    const ffmpegArgs = [
-      '-i',
-      'video_in',
-      '-i',
-      'audio_in',
-      '-c',
-      'copy',
-      '-map',
-      '0:v:0',
-      '-map',
-      '1:a:0',
-      '-shortest',
-      '-y'
-    ];
-
-    if (isWebm) {
-      ffmpegArgs.push('-f', 'webm', internalOutputName);
-    } else {
-      ffmpegArgs.push(
-        '-f',
-        'mp4',
-        '-movflags',
-        'frag_keyframe+empty_moov+default_base_moof',
-        internalOutputName
-      );
+    onProgress('downloading', 95, { subStatus: 'Finalizing Seekable File' });
+    
+    // Read the finished, seekable file
+    const finalizedData = await libav.readFile(internalOutputName);
+    
+    if (onChunk) {
+      onChunk(new Uint8Array(finalizedData.buffer));
     }
-
-    await libav.ffmpeg(ffmpegArgs);
 
     await libav.unlink('video_in');
     await libav.unlink('audio_in');
+    await libav.unlink(internalOutputName);
 
-    onProgress('downloading', 100, { subStatus: 'Finalizing' });
+    onProgress('downloading', 100, { subStatus: 'Complete' });
     return true;
   } finally {
     await libav.terminate();
