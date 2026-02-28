@@ -10,6 +10,7 @@ const {
   isValidProxyUrl
 } = require('../utils/validation.util');
 const { getProxyHeaders, pipeWebStream } = require('../utils/proxy.util');
+const { estimateFilesize } = require('../utils/format.util');
 
 async function resolveAudioFormatIfMp3(format, streamURL, resolvedTargetURL, cookieArgs, formatId) {
   if (
@@ -67,7 +68,6 @@ const {
 } = require('../utils/response.util');
 const { processBackgroundTracks } = require('../services/seeder.service');
 
-// HELPERS TO REDUCE COGNITIVE COMPLEXITY
 const isDirect = f =>
   f.url &&
   f.protocol &&
@@ -320,7 +320,7 @@ function handleBrainHit(
 async function resolveConvertTarget(videoURL, targetURL, cookieArgs) {
   if (targetURL && !isValidProxyUrl(targetURL)) {
     console.warn('[Security] Blocked invalid targetUrl in resolve');
-    return videoURL; // Fallback to original URL
+    return videoURL;
   }
   if (targetURL) return targetURL;
   const spotifyData = videoURL.includes('spotify.com')
@@ -361,11 +361,13 @@ exports.getStreamUrls = async (req, res) => {
 
     const outputMeta = getOutputMetadata(isAudioOnly, emeExtension, info);
 
+    const totalSize = (estimateFilesize(finalVideoFormat || {}, info.duration) || 0) + (estimateFilesize(finalAudioFormat || {}, info.duration) || 0);
+
     res.json({
       status: 'local-processing',
       type: videoTunnel && audioTunnel ? 'merge' : 'proxy',
       tunnel: [videoTunnel, audioTunnel].filter(Boolean),
-      output: { filename, ...outputMeta },
+      output: { filename, totalSize, ...outputMeta },
       videoUrl: videoTunnel,
       audioUrl: audioTunnel,
       title: info.title,
@@ -381,7 +383,6 @@ exports.proxyStream = async (req, res) => {
   const streamUrl = req.query.url;
   if (!streamUrl) return res.status(400).end();
 
-  // SECURE VALIDATION: Prevent SSRF by only proxying trusted domains
   if (!isValidProxyUrl(streamUrl)) {
     console.warn('[Proxy] Blocked untrusted URL');
     return res.status(403).json({ error: 'Untrusted domain' });
@@ -410,7 +411,6 @@ exports.proxyStream = async (req, res) => {
 exports.reportTelemetry = async (req, res) => {
   const { event } = req.body;
   const timestamp = new Date().toLocaleTimeString();
-  // SECURITY: Sanitize 'event' to prevent log injection
   const safeEvent = String(event || 'unknown').replaceAll(/[^\w]/g, '_');
   console.log(`[EME_REPORT] [${timestamp}] EVENT:${safeEvent}`);
   res.status(204).end();
@@ -462,8 +462,6 @@ exports.convertVideo = async (req, res) => {
         cookieArgs
       );
 
-      setupConvertResponse(res, filename, format);
-
       const { info, streamURL: finalStreamURL } = await resolveAudioFormatIfMp3(
         format,
         resolvedTargetURL,
@@ -477,6 +475,20 @@ exports.convertVideo = async (req, res) => {
           'Failed to fetch media information. The link may be private or restricted.'
         );
       }
+
+      const isAudioStream = f => !f || !f.vcodec || f.vcodec === 'none';
+      const requestedFormat = info.formats.find(f => String(f.format_id) === String(formatId));
+      const isAudioOnly = format === 'mp3' || videoURL.includes('spotify.com') || isAudioStream(requestedFormat);
+
+      let totalSize = 0;
+      if (format !== 'mp3') {
+        const vF = isAudioOnly ? null : selectVideoFormat(info.formats, formatId);
+        const needsWebm = vF && !isAvc(vF);
+        const aF = selectAudioFormat(info.formats, formatId, isAudioOnly, needsWebm);
+        totalSize = (estimateFilesize(vF || {}, info.duration) || 0) + (estimateFilesize(aF || {}, info.duration) || 0);
+      }
+
+      setupConvertResponse(res, filename, format, totalSize);
 
       const videoProcess = streamDownload(
         finalStreamURL,
