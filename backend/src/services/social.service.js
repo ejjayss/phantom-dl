@@ -42,6 +42,20 @@ function purgeSocialMetadata(title) {
     .trim();
 }
 
+exports.normalizeArtist = (info) => {
+  const author = info.uploader || info.artist || info.channel || info.creator || info.uploader_id;
+  if (author) return author;
+
+  if (info.webpage_url) {
+    const url = info.webpage_url.toLowerCase();
+    if (url.includes('facebook.com') || url.includes('fb.watch')) return 'Facebook User';
+    if (url.includes('instagram.com')) return 'Instagram User';
+    if (url.includes('tiktok.com')) return 'TikTok User';
+    if (url.includes('twitter.com') || url.includes('x.com')) return 'X User';
+  }
+  return 'Unknown Author';
+};
+
 exports.normalizeTitle = (info) => {
   let finalTitle = applySmartFallback(info);
 
@@ -50,6 +64,7 @@ exports.normalizeTitle = (info) => {
   }
 
   if (!finalTitle || finalTitle.length < 2) {
+    if (info.id) return `Video_${info.id}`;
     finalTitle = `Video_${Date.now()}`;
   }
 
