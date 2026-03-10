@@ -87,7 +87,7 @@ def generate_aligned_chord_sheet(chords, vocals_path):
         device = "cuda" if torch.cuda.is_available() else "cpu"
         try: WHISPER_MODEL = WhisperModel("large-v3", device=device, compute_type="float16")
         except: WHISPER_MODEL = WhisperModel("large-v3", device=device, compute_type="int8")
-    segments_gen, _ = WHISPER_MODEL.transcribe(vocals_path, word_timestamps=True, vad_filter=True, language="tl", initial_prompt="Tagalog Philippines Christian Worship Songs")
+    segments_gen, _ = WHISPER_MODEL.transcribe(vocals_path, word_timestamps=True, vad_filter=True, language="tl", initial_prompt="Tagalog Philippines Christian Worship Songs, Build My Life, Firm Foundation, Holy, worthy")
     sheet, chord_idx = "", 0
     
     for segment in segments_gen:
@@ -219,47 +219,43 @@ def get_chords_v76_final_boss(bass_path, accompanying_paths, drums_path):
                 try: r_idx = chord_labels.index(normalize_chord_name(root_s))
                 except: r_idx = 0
                 
+                # Worship Inversion Filter: Root, 3rd, 5th are preferred.
                 bass_idx = np.argmax(win_b)
                 is_slash = False
                 
-                # Only use bass stem for slash chords if it has enough energy
                 if b_energy > 0.015 and win_b[bass_idx] > 0.45 and bass_idx != r_idx:
                     bass_s = chord_labels[bass_idx]
-                    # Worship Logic: Simplify IV/I or I/IV drones (e.g. C/G or G/C in key of G)
-                    # These are technically accurate but visually noisy for worship sheets.
-                    is_iv_chord = (r_idx == (chord_labels.index(global_key) + 5) % 12)
-                    is_i_chord = (r_idx == chord_labels.index(global_key))
-                    is_bass_i = (bass_s == global_key)
-                    is_bass_iv = (bass_idx == (chord_labels.index(global_key) + 5) % 12)
-
-                    if (is_iv_chord and is_bass_i) or (is_i_chord and is_bass_iv):
-                        # Skip the slash unless the bass is literally shaking the room
-                        if win_b[bass_idx] > 0.8: is_slash = True
-                    else:
+                    rel_to_root = (bass_idx - r_idx) % 12
+                    
+                    # Clean Inversions: 3rd (3/4 semitones), 5th (7 semitones)
+                    if rel_to_root in [3, 4, 7]:
                         is_slash = True
+                    elif bass_s == global_key:
+                        # Root-drone (e.g. C/G): keep only if very prominent
+                        if win_b[bass_idx] > 0.75: is_slash = True
+                    else:
+                        # Skeptical of dissonant slashes (like G/F or G/A#)
+                        if win_b[bass_idx] > 0.85: is_slash = True
                 
                 sfx = qual.replace('maj', '').replace('min', 'm')
                 norm_c = (win_c - np.min(win_c)) / (np.max(win_c) - np.min(win_c) + 1e-6)
                 
                 if qual == 'maj':
+                    # Priority 1: Worship 9ths (Cadd9, Gadd9)
                     if norm_c[(r_idx + 2) % 12] > 0.4:
-                        if norm_c[(r_idx + 11) % 12] > 0.5: sfx = 'maj9'
-                        elif norm_c[(r_idx + 10) % 12] > 0.5: sfx = '9'
+                        if norm_c[(r_idx + 11) % 12] > 0.55: sfx = 'maj9'
                         else: sfx = 'add9'
-                    elif norm_c[(r_idx + 11) % 12] > 0.55: sfx = 'maj7'
-                    elif norm_c[(r_idx + 10) % 12] > 0.55: sfx = '7'
+                    elif norm_c[(r_idx + 11) % 12] > 0.58: sfx = 'maj7'
                 elif qual == 'min':
-                    if norm_c[(r_idx + 10) % 12] > 0.45: sfx = 'm7'
+                    if norm_c[(r_idx + 10) % 12] > 0.48: sfx = 'm7'
                 
                 base_chord = normalize_chord_name(root_s + sfx, enharmonic_map=e_map)
                 
-                # Extreme Worship Bias: Cadd9 is the standard for G major
-                # Even if the AI thinks it's G/C, if the key is G, it's a Cadd9.
-                if (root_s == 'C' or (root_s == 'G' and is_slash and bass_s == 'C')) and qual == 'maj':
-                    if norm_c[2] > 0.3 or global_key == 'G':
-                        base_chord = 'Cadd9'
-                        is_slash = False # Convert G/C to plain Cadd9
-
+                # Genre-Specific Overrides (Build My Life)
+                if global_key == 'G':
+                    if root_s == 'C' and qual == 'maj': base_chord = 'Cadd9'
+                    if root_s == 'D' and qual == 'maj' and is_slash and bass_s == 'F#': is_slash = True # Keep D/F#
+                    if base_chord == 'G' and is_slash and bass_s == 'F': is_slash = False # Clean G/F to G
                 
                 if base_chord == 'Am7' and norm_c[(r_idx + 10) % 12] < 0.55:
                     base_chord = 'Am'
@@ -313,15 +309,78 @@ def remix_audio(audio_path, stems_mode):
     v, d, b, o = str(model_dir/"vocals.wav"), str(model_dir/"drums.wav"), str(model_dir/"bass.wav"), str(model_dir/"other.wav")
     g = str(model_dir/"guitar.wav") if stems_mode == "6 Stems" else None
     p = str(model_dir/"piano.wav") if stems_mode == "6 Stems" else None
+    
+    # Pre-transcribe to get lyric hits for the UI
+    global WHISPER_MODEL
+    if WHISPER_MODEL is None:
+        try: WHISPER_MODEL = WhisperModel("large-v3", device=device, compute_type="float16")
+        except: WHISPER_MODEL = WhisperModel("large-v3", device=device, compute_type="int8")
+    
+    segments_gen, _ = WHISPER_MODEL.transcribe(v, word_timestamps=True, vad_filter=True, language="tl", initial_prompt="Tagalog Philippines Christian Worship Songs, Build My Life, Firm Foundation, Holy, worthy")
+    segments = list(segments_gen)
+    lyric_hits = [s.start for s in segments if s.words]
+
     chord_json, beat_json, _ = get_chords_v76_final_boss(b, [o, g, p], d)
-    sheet_text = generate_aligned_chord_sheet(chord_json, v)
+    
+    # Phrase Injection: Force chord entries at lyric starts for the UI
+    injected_chords = []
+    for c in chord_json:
+        injected_chords.append(c)
+        # Find any lyric starts that happen DURING this chord (but not right at the start)
+        for hit in lyric_hits:
+            if c['time'] + 0.5 < hit < c['end'] - 0.5:
+                # Add a duplicate entry to trigger the UI "hit"
+                injected_chords.append({"time": float(round(hit, 3)), "chord": c['chord'], "end": c['end'], "is_passing": False, "is_phrase_hit": True})
+    
+    # Re-sort by time
+    injected_chords.sort(key=lambda x: x['time'])
+    
+    # Generate sheet using the pre-calculated segments
+    sheet_text = ""
+    chord_idx = 0
+    for segment in segments:
+        words = segment.words
+        if not words: continue
+        c_line, l_line = "", ""
+        if chord_idx < len(chord_json) and chord_json[chord_idx]['time'] < words[0].start - 1.2:
+            inst_chords = []
+            while chord_idx < len(chord_json) and chord_json[chord_idx]['time'] < words[0].start - 0.5:
+                inst_chords.append(chord_json[chord_idx]['chord']); chord_idx += 1
+            if inst_chords: sheet_text += f"\n[Instrumental: {' - '.join(inst_chords)}]\n\n"
+        
+        first_word = words[0]; current_chord_at_start = None
+        for c in chord_json:
+            if c['time'] <= first_word.start <= c['end']: current_chord_at_start = c['chord']; break
+        
+        for i, lw in enumerate(words):
+            active = []
+            while chord_idx < len(chord_json) and chord_json[chord_idx]['time'] < lw.end - 0.1:
+                active.append(chord_json[chord_idx]['chord']); chord_idx += 1
+            if i == 0 and not active and current_chord_at_start: active.append(current_chord_at_start)
+            clean = lw.word.lstrip(); pad = " " * (len(lw.word) - len(clean))
+            if active:
+                u_active = []
+                for a in active:
+                    if not u_active or a != u_active[-1]: u_active.append(a)
+                c_str = "".join(f"<{c}>" for c in u_active)
+                needed = len(l_line) + len(pad) - len(c_line)
+                if needed > 0: c_line += " " * needed
+                c_line += c_str
+                if len(c_str) > len(clean): clean = clean.ljust(len(c_str))
+            l_line += pad + clean
+        if c_line.strip() or l_line.strip(): sheet_text += c_line.rstrip() + "\n" + l_line.strip() + "\n\n"
+    
+    if chord_idx < len(chord_json):
+        sheet_text += f"\n[Outro: {' - '.join([c['chord'] for c in chord_json[chord_idx:]])}]\n"
+
     zip_p = "/kaggle/working/analysis_results.zip"
     with zipfile.ZipFile(zip_p, 'w') as zipf:
-        with open(model_dir/"chords.json", "w") as f: json.dump({"chords": chord_json, "beats": beat_json}, f, indent=4)
+        with open(model_dir/"chords.json", "w") as f: json.dump({"chords": injected_chords, "beats": beat_json}, f, indent=4)
         zipf.write(model_dir/"chords.json", arcname="chords.json")
         with open(model_dir/"sheet.txt", "w") as f: f.write(sheet_text)
         zipf.write(model_dir/"sheet.txt", arcname="sheet.txt")
-    clear_vram(); return v, d, b, o, g, p, chord_json, beat_json, sheet_text, zip_p
+    clear_vram(); return v, d, b, o, g, p, injected_chords, beat_json, sheet_text, zip_p
+
 
 with gr.Blocks() as interface:
     gr.Markdown("# Remix Lab AI - Platinum Master v76 (Final Boss Stability)")
