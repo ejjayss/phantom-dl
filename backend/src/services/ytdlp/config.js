@@ -20,7 +20,9 @@ const COMMON_ARGS = [
   "64k",
   "--no-colors",
   "--extractor-args",
-  "youtube:player_client=web_embedded,tv_embedded;po_token=web.gvs+getpot-wpc;youtubepot-wpc:remote_url=wss://pot.colet.xyz",
+  "youtube:player_client=android,ios,mweb,web_embedded;player_skip=web",
+  "--format-sort",
+  "vcodec:avc,res,size",
   "--mark-watched"
 ];
 const USER_AGENT =
