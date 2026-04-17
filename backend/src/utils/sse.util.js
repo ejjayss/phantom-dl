@@ -65,9 +65,11 @@ async function addClient(id, res) {
   const req = res.req;
 
   // disable buffering for proxies (Vercel, Cloudflare...)
+  res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('X-Accel-Buffering', 'no');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Content-Encoding', 'none');
+  res.setHeader('Connection', 'keep-alive');
 
   const session = await createSession(req, res);
   session.keepAlive();
