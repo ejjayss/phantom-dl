@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useEffect } from "react";
+import React, { useLayoutEffect, useEffect, useRef } from "react";
 import {
   BrowserRouter as Router,
   Routes,
@@ -41,29 +41,26 @@ const App = () => {
   const backendUrl = useRemixStore((state) => state.backendUrl);
   const setBackendUrl = useRemixStore((state) => state.setBackendUrl);
   const clientId = useRemixStore((state) => state.clientId);
-  const setClientId = useRemixStore((state) => state.setClientId);
   
-  const setStatus = useRemixStore((state) => state.setStatus);
-  const setProgress = useRemixStore((state) => state.setProgress);
-  const setTargetProgress = useRemixStore((state) => state.setTargetProgress);
-  const setSubStatus = useRemixStore((state) => state.setSubStatus);
-  const setPendingSubStatuses = useRemixStore((state) => state.setPendingSubStatuses);
-  const setDesktopLogs = useRemixStore((state) => state.setDesktopLogs);
-  const setVideoData = useRemixStore((state) => state.setVideoData);
-  const setIsPickerOpen = useRemixStore((state) => state.setIsPickerOpen);
+  const sseRef = useRef(null);
+  const startTimeRef = useRef(null);
 
-  // init backend url
+  // set remote url
   useEffect(() => {
+    let mounted = true;
     getDynamicBackendUrl().then((url) => {
-      if (url) setBackendUrl(url);
+      if (url && mounted) setBackendUrl(url);
     });
+    return () => { mounted = false; };
   }, [setBackendUrl]);
 
-  // global sse connection
+  // handle sse connection
   useEffect(() => {
     if (!backendUrl || !clientId) return;
+    if (sseRef.current) return;
 
     const sse = new SSEService();
+    sseRef.current = sse;
     let mounted = true;
     let reconnectTimeout = null;
 
@@ -71,38 +68,55 @@ const App = () => {
       if (!mounted) return;
       
       try {
-        const store = useRemixStore.getState();
         await sse.connect(
           `${backendUrl}/events?id=${clientId}`,
           (data) => {
             if (!mounted) return;
-            console.log("[SSE] Received:", data.status || data.details || 'heartbeat');
+            
+            // track session start
+            if (data.status === 'fetching_info' || !startTimeRef.current) {
+              startTimeRef.current = Date.now();
+            }
+
             handleSseMessage(data, '', {
-              setStatus: store.setStatus,
-              setVideoData: store.setVideoData,
-              setIsPickerOpen: store.setIsPickerOpen,
-              setPendingSubStatuses: store.setPendingSubStatuses,
-              setDesktopLogs: store.setDesktopLogs,
-              setTargetProgress: store.setTargetProgress,
-              setProgress: store.setProgress,
-              setSubStatus: store.setSubStatus,
+              setStatus: (s) => useRemixStore.getState().setStatus(s),
+              setVideoData: (v) => useRemixStore.getState().setVideoData(v),
+              setIsPickerOpen: (o) => useRemixStore.getState().setIsPickerOpen(o),
+              setPendingSubStatuses: (p) => useRemixStore.getState().setPendingSubStatuses(p),
+              setDesktopLogs: useRemixStore.getState().setDesktopLogs,
+              setTargetProgress: (tp) => useRemixStore.getState().setTargetProgress(tp),
+              setProgress: (p) => useRemixStore.getState().setProgress(p),
+              setSubStatus: (ss) => useRemixStore.getState().setSubStatus(ss),
               getTS: () => {
-                const n = new Date();
-                return `[${n.getHours().toString().padStart(2, '0')}:${n.getMinutes().toString().padStart(2, '0')}:${n.getSeconds().toString().padStart(2, '0')}.${n.getMilliseconds().toString().padStart(3, '0')}]`;
+                if (!startTimeRef.current) return "[0:00]";
+                const elapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+                const mins = Math.floor(elapsed / 60);
+                const secs = elapsed % 60;
+                return `[${mins}:${secs.toString().padStart(2, '0')}]`;
               }
             });
           },
           (err) => {
             if (!mounted) return;
-            console.warn("[SSE] Connection lost, retrying...", err.message);
+            console.error("[SSE] Error:", err.message);
             if (reconnectTimeout) clearTimeout(reconnectTimeout);
-            reconnectTimeout = setTimeout(connect, 2000);
+            reconnectTimeout = setTimeout(connect, 3000);
+          },
+          () => {
+            if (!mounted) return;
+            console.log("[SSE] Connected");
           }
         );
+        
+        // handle auto reconnect
+        if (mounted) {
+          if (reconnectTimeout) clearTimeout(reconnectTimeout);
+          reconnectTimeout = setTimeout(connect, 3000);
+        }
       } catch (e) {
         if (mounted) {
           if (reconnectTimeout) clearTimeout(reconnectTimeout);
-          reconnectTimeout = setTimeout(connect, 2000);
+          reconnectTimeout = setTimeout(connect, 3000);
         }
       }
     };
@@ -113,6 +127,7 @@ const App = () => {
       mounted = false;
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       sse.disconnect();
+      sseRef.current = null;
     };
   }, [backendUrl, clientId]);
 

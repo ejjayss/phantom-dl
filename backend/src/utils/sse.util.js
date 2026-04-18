@@ -43,6 +43,7 @@ sub.on('message', (channel, message) => {
       const { id, data } = JSON.parse(message);
       const session = sessions.get(id);
       if (session) {
+        console.log(`[SSE] Push to ${id}: ${data.status || data.details || 'update'}`);
         session.push(data);
       } else {
         // buffer message for 5 seconds
@@ -59,12 +60,9 @@ sub.on('message', (channel, message) => {
 });
 
 async function addClient(id, res) {
-  // clear session
-  removeClient(id);
-
   const req = res.req;
 
-  // disable buffering for proxies (Vercel, Cloudflare...)
+  // proxy required headers
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('X-Accel-Buffering', 'no');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -72,19 +70,29 @@ async function addClient(id, res) {
   res.setHeader('Connection', 'keep-alive');
 
   const session = await createSession(req, res);
+  
+  // force proxy flush
+  session.push({ 
+    event: 'handshake', 
+    padding: ' '.repeat(4096) 
+  });
+  
   session.keepAlive();
 
   sessions.set(id, session);
 
-  // flush buffer
+  // flush message buffer
   const buffered = messageBuffer.get(id);
   if (buffered) {
+    console.log(`[SSE] Flushing ${buffered.length} buffered messages for ${id}`);
     buffered.forEach(data => session.push(data));
     messageBuffer.delete(id);
   }
 
   session.on('disconnected', () => {
-    sessions.delete(id);
+    if (sessions.get(id) === session) {
+      sessions.delete(id);
+    }
   });
 }
 
