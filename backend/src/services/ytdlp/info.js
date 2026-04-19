@@ -1,5 +1,4 @@
 const { spawn } = require("node:child_process");
-const axios = require("axios");
 const { COMMON_ARGS, CACHE_DIR, USER_AGENT, REFERER_MAP } = require("./config");
 const { acquireLock, releaseLock } = require("./lock");
 const { isSupportedUrl } = require("../../utils/validation.util");
@@ -10,26 +9,23 @@ const METADATA_EXPIRY = 7200000;
 
 async function expandShortUrl(url) {
   try {
-    const res = await axios.head(url, {
-      maxRedirects: 5,
+    const res = await fetch(url, {
+      method: 'HEAD',
       headers: { "User-Agent": USER_AGENT },
+      redirect: 'follow'
     });
-    return res.request.res.responseUrl || url;
+    return res.url || url;
   } catch (e) {
-    if (e.response?.status === 405) {
-      try {
-        const res = await axios.get(url, {
-          maxRedirects: 5,
-          headers: { "User-Agent": USER_AGENT },
-          responseType: 'stream'
-        });
-        res.data.destroy();
-        return res.request.res.responseUrl || url;
-      } catch (e2) {
-        return url;
-      }
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { "User-Agent": USER_AGENT },
+        redirect: 'follow'
+      });
+      return res.url || url;
+    } catch (e2) {
+      return url;
     }
-    return url;
   }
 }
 
@@ -79,16 +75,12 @@ function runYtdlpInfo(targetUrl, cookieArgs, signal = null) {
 async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal = null) {
   const isYouTube = url.includes("youtube.com") || url.includes("youtu.be");
   const cacheKey = `${url}_${cookieArgs.join("_")}`;
-  // check cache
-  // const cached = metadataCache.get(cacheKey);
-  // if (!forceRefresh && cached && Date.now() - cached.timestamp < METADATA_EXPIRY) return cached.data;
-
 
   if (!isSupportedUrl(url)) throw new Error("Unsupported or malicious URL");
 
   let targetUrl = url;
 
-  // js fast-path (only first attempt or no cookies)
+  // use js fast-path
   if (isYouTube && !forceRefresh) {
     try {
       const jsInfo = await extractors.getInfo(targetUrl);
@@ -102,18 +94,25 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
     }
   }
 
-  // expand shorteners
+  // expand shortened links
   if (url.includes("bili.im") || url.includes("fb.watch") || url.includes("fb.gg") || url.includes("youtu.be"))
     targetUrl = await expandShortUrl(url);
 
-  // try js fallback
-  const jsInfo = isYouTube ? null : await extractors.getInfo(targetUrl);
-  if (jsInfo) {
-    console.log(`[Info] ${targetUrl} handled by JS`);
-    metadataCache.set(cacheKey, { data: jsInfo, timestamp: Date.now() });
-    return jsInfo;
+  // try js extractors
+  if (!isYouTube) {
+    try {
+      const jsInfo = await extractors.getInfo(targetUrl);
+      if (jsInfo && jsInfo.formats && jsInfo.formats.length > 0) {
+        console.log(`[Info] ${targetUrl} handled by JS`);
+        metadataCache.set(cacheKey, { data: jsInfo, timestamp: Date.now() });
+        return jsInfo;
+      }
+    } catch (e) {
+      console.warn(`[Info] JS Extractor failed for ${targetUrl}, falling back to yt-dlp:`, e.message);
+    }
   }
 
+  // fallback to yt-dlp
   console.log(`[Info] ${targetUrl} falling back to yt-dlp`);
   const info = await runYtdlpInfo(targetUrl, cookieArgs, signal);
   metadataCache.set(cacheKey, { data: info, timestamp: Date.now() });
