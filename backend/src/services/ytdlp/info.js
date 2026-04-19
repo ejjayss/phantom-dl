@@ -73,12 +73,30 @@ function runYtdlpInfo(targetUrl, cookieArgs, signal = null) {
 }
 
 async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal = null) {
-  const isYouTube = url.includes("youtube.com") || url.includes("youtu.be");
-  const cacheKey = `${url}_${cookieArgs.join("_")}`;
-
   if (!isSupportedUrl(url)) throw new Error("Unsupported or malicious URL");
 
+  const isYouTube = url.includes("youtube.com") || url.includes("youtu.be");
   let targetUrl = url;
+
+  // expand links
+  if (url.includes("bili.im") || url.includes("fb.watch") || url.includes("fb.gg") || url.includes("youtu.be") || url.includes("share/r"))
+    targetUrl = await expandShortUrl(url);
+
+  // normalize social urls (remove rotating tokens better caching)
+  if (targetUrl.includes('facebook.com') || targetUrl.includes('instagram.com')) {
+      const urlObj = new URL(targetUrl);
+      urlObj.searchParams.delete('rdid');
+      urlObj.searchParams.delete('share_url');
+      urlObj.searchParams.delete('fbclid');
+      urlObj.searchParams.delete('utm_source');
+      targetUrl = urlObj.toString();
+  }
+
+  const cacheKey = `${targetUrl}_${cookieArgs.join("_")}`;
+  const cached = metadataCache.get(cacheKey);
+  if (cached && !forceRefresh && (Date.now() - cached.timestamp < METADATA_EXPIRY)) {
+    return cached.data;
+  }
 
   // fast path youtube
   if (isYouTube && !forceRefresh) {
@@ -87,6 +105,25 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
       if (jsInfo && jsInfo.formats && jsInfo.formats.length > 0) {
         console.log(`[Info] ${targetUrl} handled by JS (Fast-Path)`);
         metadataCache.set(cacheKey, { data: jsInfo, timestamp: Date.now() });
+
+        // predictive background prefetch
+        (async () => {
+           try {
+             console.log(`[Prefetch] Warming up cache for ${targetUrl}...`);
+             const fullInfo = await runYtdlpInfo(targetUrl, cookieArgs);
+             
+             // tag for direct path
+             fullInfo.is_js_info = true;
+             fullInfo.extractor_key = 'youtube';
+             
+             // cache metadata
+             metadataCache.set(cacheKey, { data: fullInfo, timestamp: Date.now() });
+             console.log(`[Prefetch] ${targetUrl} is ready for instant download`);
+           } catch (e) {
+             console.warn(`[Prefetch] Background warm-up failed:`, e.message);
+           }
+        })();
+
         return jsInfo;
       }
     } catch (e) {
@@ -94,11 +131,7 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
     }
   }
 
-  // expand links
-  if (url.includes("bili.im") || url.includes("fb.watch") || url.includes("fb.gg") || url.includes("youtu.be"))
-    targetUrl = await expandShortUrl(url);
-
-  const isSocial = url.includes("facebook.com") || url.includes("fb.watch") || url.includes("instagram.com");
+  const isSocial = targetUrl.includes("facebook.com") || targetUrl.includes("instagram.com");
   const hasCookies = cookieArgs && cookieArgs.length > 0;
 
   if (!isYouTube) {
@@ -112,8 +145,8 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
         (f.width && f.width >= 720)
       );
 
-      // if it's social and we only have SD, or just 1 format, fallback to ytdlp for better quality
-      if (isSocial && (!hasHD || jsInfo.formats.length === 1)) {
+      // fallback to ytdlp only if JS missing HD and we have social cookies
+      if (isSocial && !hasHD) {
         console.log(`[Info] JS only found limited formats for ${targetUrl}, trying yt-dlp for higher quality...`);
       } else if (jsInfo && jsInfo.formats && jsInfo.formats.length > 0) {
         console.log(`[Info] ${targetUrl} handled by JS${hasHD ? ' (HD)' : ''}`);
