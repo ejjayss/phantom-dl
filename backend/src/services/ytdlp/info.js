@@ -80,7 +80,7 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
 
   let targetUrl = url;
 
-  // use js fast-path
+  // fast path youtube
   if (isYouTube && !forceRefresh) {
     try {
       const jsInfo = await extractors.getInfo(targetUrl);
@@ -94,25 +94,38 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
     }
   }
 
-  // expand shortened links
+  // expand links
   if (url.includes("bili.im") || url.includes("fb.watch") || url.includes("fb.gg") || url.includes("youtu.be"))
     targetUrl = await expandShortUrl(url);
 
-  // try js extractors
+  const isSocial = url.includes("facebook.com") || url.includes("fb.watch") || url.includes("instagram.com");
+  const hasCookies = cookieArgs && cookieArgs.length > 0;
+
   if (!isYouTube) {
+    // try js extractor
     try {
-      const jsInfo = await extractors.getInfo(targetUrl);
-      if (jsInfo && jsInfo.formats && jsInfo.formats.length > 0) {
-        console.log(`[Info] ${targetUrl} handled by JS`);
+      const jsInfo = await extractors.getInfo(targetUrl, { cookie: cookieArgs.join('; ') });
+      
+      // check if we have HD options
+      const hasHD = jsInfo && jsInfo.formats && jsInfo.formats.some(f => 
+        (f.resolution && (f.resolution.includes('720') || f.resolution.includes('1080') || f.resolution.includes('HD'))) ||
+        (f.width && f.width >= 720)
+      );
+
+      // if it's social and we only have SD, or just 1 format, fallback to ytdlp for better quality
+      if (isSocial && (!hasHD || jsInfo.formats.length === 1)) {
+        console.log(`[Info] JS only found limited formats for ${targetUrl}, trying yt-dlp for higher quality...`);
+      } else if (jsInfo && jsInfo.formats && jsInfo.formats.length > 0) {
+        console.log(`[Info] ${targetUrl} handled by JS${hasHD ? ' (HD)' : ''}`);
         metadataCache.set(cacheKey, { data: jsInfo, timestamp: Date.now() });
         return jsInfo;
       }
     } catch (e) {
-      console.warn(`[Info] JS Extractor failed for ${targetUrl}, falling back to yt-dlp:`, e.message);
+      console.warn(`[Info] JS Extractor failed for ${targetUrl}:`, e.message);
     }
   }
 
-  // fallback to yt-dlp
+  // fallback to ytdlp
   console.log(`[Info] ${targetUrl} falling back to yt-dlp`);
   const info = await runYtdlpInfo(targetUrl, cookieArgs, signal);
   metadataCache.set(cacheKey, { data: info, timestamp: Date.now() });

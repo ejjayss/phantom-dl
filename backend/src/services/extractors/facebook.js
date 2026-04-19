@@ -1,18 +1,41 @@
 const cheerio = require('cheerio');
 
-const MOBILE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1";
+const DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
 
-async function getInfo(url) {
+const HEADERS = {
+    'User-Agent': DESKTOP_UA,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.5',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'none',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-User': '?1',
+    'Upgrade-Insecure-Requests': '1'
+};
+
+async function resolveFacebookUrl(url) {
+    try {
+        const res = await fetch(url, { 
+            method: 'GET', 
+            headers: HEADERS,
+            redirect: 'follow' 
+        });
+        return res.url;
+    } catch (e) {
+        return url;
+    }
+}
+
+async function getInfo(url, options = {}) {
   try {
-    let mobileUrl = url.replace('www.facebook.com', 'm.facebook.com');
-    
-    console.log(`[JS-FB] info: ${mobileUrl}`);
+    // resolve fb urls
+    const targetUrl = await resolveFacebookUrl(url);
+    console.log(`[JS-FB] info: ${targetUrl}`);
 
-    const res = await fetch(mobileUrl, {
+    const res = await fetch(targetUrl, {
       headers: { 
-        'User-Agent': MOBILE_UA,
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.5',
+        ...HEADERS,
+        ...(options.cookie && { 'Cookie': options.cookie })
       },
       signal: AbortSignal.timeout(10000)
     });
@@ -22,79 +45,167 @@ async function getInfo(url) {
     const html = await res.text();
     const $ = cheerio.load(html);
 
-    // handle encoded urls
-    const videoUrlMatch = 
-      html.match(/"browser_native_hd_url":"([^"]+)"/)?.[1] ||
-      html.match(/"browser_native_sd_url":"([^"]+)"/)?.[1] ||
-      html.match(/hd_src:"([^"]+)"/)?.[1] ||
-      html.match(/sd_src:"([^"]+)"/)?.[1] ||
-      html.match(/"video_url":"([^"]+)"/)?.[1];
+    const formats = [];
     
-    const metaVideo = $('meta[property="og:video"]').attr('content') || 
-                      $('meta[property="og:video:url"]').attr('content');
+    const addFormat = (rawUrl, id, label) => {
+      if (!rawUrl) return;
+      let cleanUrl = rawUrl;
+      try {
+        if (cleanUrl.startsWith('"') && cleanUrl.endsWith('"')) {
+            cleanUrl = JSON.parse(cleanUrl);
+        }
+      } catch (e) {}
+
+      cleanUrl = cleanUrl
+        .replace(/\\u0026/g, '&')
+        .replace(/\\u003d/g, '=')
+        .replace(/\\/g, '');
+        
+      if (formats.some(f => f.url === cleanUrl)) return;
+      
+      formats.push({
+        format_id: id,
+        url: cleanUrl,
+        ext: 'mp4',
+        resolution: label,
+        is_muxed: true,
+        is_video: true,
+        is_audio: true
+      });
+    };
+
+    // match hd patterns
+    const hdPatterns = [
+      /"browser_native_hd_url":"([^"]+)"/,
+      /"browser_native_hd_url":(".*?")/,
+      /"playable_url_quality_hd":"([^"]+)"/,
+      /hd_src:"([^"]+)"/
+    ];
     
-    let finalVideoUrl = videoUrlMatch || metaVideo;
-    if (finalVideoUrl) {
-      finalVideoUrl = finalVideoUrl.replace(/\\u0026/g, '&').replace(/\\/g, '');
+    // match sd patterns
+    const sdPatterns = [
+      /"browser_native_sd_url":"([^"]+)"/,
+      /"browser_native_sd_url":(".*?")/,
+      /"playable_url":"([^"]+)"/,
+      /sd_src:"([^"]+)"/,
+      /"video_url":"([^"]+)"/
+    ];
+
+    let hdUrl = null;
+    for (const p of hdPatterns) {
+      const m = html.match(p);
+      if (m) { hdUrl = m[1]; break; }
     }
 
-    if (!finalVideoUrl) {
-        console.log('[JS-FB] No stream found, falling back to yt-dlp');
-        return null;
+    let sdUrl = null;
+    for (const p of sdPatterns) {
+      const m = html.match(p);
+      if (m) { sdUrl = m[1]; break; }
     }
+
+    if (hdUrl) addFormat(hdUrl, 'hd', '720p (HD)');
+    if (sdUrl) addFormat(sdUrl, 'sd', '360p (SD)');
+
+    // meta fallback
+    if (formats.length === 0) {
+      const metaVideo = $('meta[property="og:video"]').attr('content') || 
+                        $('meta[property="og:video:url"]').attr('content');
+      if (metaVideo) {
+        const isLikelyHD = metaVideo.includes('_720p') || metaVideo.includes('hd_src');
+        addFormat(metaVideo, 'best', isLikelyHD ? '720p (HD)' : '360p (SD)');
+      }
+    }
+
+    if (formats.length === 0) return null;
+
+    // fetch file sizes
+    await Promise.all(formats.map(async f => {
+      try {
+        const hRes = await fetch(f.url, { 
+            method: 'HEAD', 
+            headers: { 'User-Agent': DESKTOP_UA },
+            signal: AbortSignal.timeout(2000) 
+        });
+        const len = hRes.headers.get('content-length');
+        if (len) f.filesize = parseInt(len);
+      } catch (e) {}
+    }));
 
     const ogTitle = $('meta[property="og:title"]').attr('content') || $('title').text() || '';
     
-    // extract author name
+    // extract author
     let author = 'Facebook User';
-    if (ogTitle.includes('|')) {
-        const parts = ogTitle.split('|');
-        if (parts.length >= 2) {
-            author = parts[parts.length - 2].trim();
+
+    // try oembed title
+    const altLinkTitle = $('link[rel="alternate"][type="application/json+oembed"]').attr('title');
+    if (altLinkTitle && altLinkTitle.includes('|')) {
+        const parts = altLinkTitle.split('|');
+        const possibleAuthor = parts[parts.length - 1].trim();
+        if (possibleAuthor && !possibleAuthor.toLowerCase().includes('facebook')) {
+            author = possibleAuthor;
         }
     }
 
-    const thumbnail = $('meta[property="og:image"]').attr('content');
-    
-    // get file size
-    let filesize = null;
-    try {
-        const headRes = await fetch(finalVideoUrl, { method: 'HEAD', signal: AbortSignal.timeout(3000) });
-        const len = headRes.headers.get('content-length');
-        if (len) filesize = parseInt(len);
-    } catch (e) {}
+    // check script tags
+    if (author === 'Facebook User') {
+        const authorPatterns = [
+            /"ownerName":"([^"]+)"/,
+            /"actor":{"name":"([^"]+)"/,
+            /"author":\{"name":"([^"]+)"/
+        ];
 
-    const isHD = (videoUrlMatch && (videoUrlMatch.includes('hd_src') || videoUrlMatch.includes('hd_url'))) || finalVideoUrl.includes('_720p');
+        for (const p of authorPatterns) {
+            const m = html.match(p);
+            // filter bundle names
+            if (m && m[1] && 
+                !m[1].toLowerCase().includes('facebook') && 
+                !m[1].includes('Bundle') && 
+                !m[1].includes('Entrypoint')) {
+                author = m[1];
+                break;
+            }
+        }
+    }
+
+    if (author === 'Facebook User') {
+        // try title separators
+        const separators = ['|', '·', ' - '];
+        for (const sep of separators) {
+            if (ogTitle.includes(sep)) {
+                const parts = ogTitle.split(sep);
+                if (parts.length >= 2) {
+                    const possibleAuthor = parts[parts.length - 1].trim();
+                    if (possibleAuthor && !possibleAuthor.toLowerCase().includes('facebook')) {
+                        author = possibleAuthor;
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     return {
-      id: url.match(/v=(\d+)/)?.[1] || url.split('/').filter(Boolean).pop() || 'fb_video',
+      id: targetUrl.match(/(?:v=|videos\/|reel\/|reels\/|share\/r\/)([a-zA-Z0-9_-]+)/)?.[1] || 'fb_video',
+      extractor_key: 'facebook',
       title: ogTitle,
       uploader: author,
       author: author,
-      thumbnail: thumbnail,
+      thumbnail: $('meta[property="og:image"]').attr('content'),
       webpage_url: url,
-      formats: [{
-          format_id: 'best',
-          url: finalVideoUrl,
-          ext: 'mp4',
-          resolution: isHD ? '720p' : 'sd',
-          filesize: filesize,
-          is_muxed: true,
-          is_video: true,
-          is_audio: true
-      }]
+      formats: formats
     };
   } catch (err) {
+    console.error(`[JS-FB] Error: ${err.message}`);
     return null;
   }
 }
 
 async function getStream(videoInfo, options = {}) {
-  const format = videoInfo.formats?.[0];
+  const format = videoInfo.formats.find(f => String(f.format_id) === String(options.formatId)) || videoInfo.formats[0];
   if (!format || !format.url) throw new Error('No stream URL found');
   const { Readable } = require('node:stream');
   const response = await fetch(format.url, {
-    headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://www.facebook.com/' }
+    headers: { 'User-Agent': DESKTOP_UA, 'Referer': 'https://www.facebook.com/' }
   });
   if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
   return Readable.fromWeb(response.body);
