@@ -12,7 +12,7 @@ async function getCookieArgs(videoURL, clientId, status = 'fetching_info') {
   if (clientId) {
     sendEvent(clientId, {
       status,
-      progress: 10,
+      progress: 8,
       subStatus: 'Bypassing restricted clients...',
       details: 'AUTH: BYPASSING_PROTOCOL_RESTRICTIONS'
     });
@@ -24,31 +24,24 @@ async function initializeSession(clientId, status = 'fetching_info') {
   if (!clientId) return;
   sendEvent(clientId, {
     status,
-    progress: 5,
+    progress: 3,
     subStatus: 'Initializing Session...',
     details: 'SESSION: STARTING_SECURE_CONTEXT'
   });
 }
 
-async function logExtractionSteps(clientId, serviceName) {
+async function logExtractionSteps(clientId, serviceName, step = 1) {
   if (!clientId) return;
+  const steps = [
+    { progress: 12, subStatus: `Extracting ${serviceName} Metadata...`, details: 'ENGINE_YTDLP: INITIATING_CORE_EXTRACTION' },
+    { progress: 18, subStatus: 'Analyzing Server-Side Signatures...', details: 'NETWORK_HANDSHAKE: ESTABLISHING_SECURE_TUNNEL' },
+    { progress: 24, subStatus: `Verifying ${serviceName} Handshake...`, details: 'AUTH_GATEWAY: BYPASSING_PROTOCOL_RESTRICTIONS' }
+  ];
+  
+  const currentStep = steps[step - 1] || steps[0];
   sendEvent(clientId, {
     status: 'fetching_info',
-    progress: 10,
-    subStatus: `Extracting ${serviceName} Metadata...`,
-    details: `ENGINE_YTDLP: INITIATING_CORE_EXTRACTION`
-  });
-  sendEvent(clientId, {
-    status: 'fetching_info',
-    progress: 15,
-    subStatus: 'Analyzing Server-Side Signatures...',
-    details: `NETWORK_HANDSHAKE: ESTABLISHING_SECURE_TUNNEL`
-  });
-  sendEvent(clientId, {
-    status: 'fetching_info',
-    progress: 20,
-    subStatus: `Verifying ${serviceName} Handshake...`,
-    details: `AUTH_GATEWAY: BYPASSING_PROTOCOL_RESTRICTIONS`
+    ...currentStep
   });
 }
 
@@ -125,7 +118,25 @@ async function resolveAudioFormatIfMp3(format, streamURL, resolvedTargetURL, coo
 
   if (!info) {
     const extractors = require('../services/extractors');
-    info = await extractors.getInfo(urlToUse, { cookie: cookieArgs.join('; ') }).catch(() => null);
+    
+    // parse cookies
+    let rawCookie = null;
+    if (cookieArgs && cookieArgs.includes('--cookies')) {
+        const cookiePath = cookieArgs[cookieArgs.indexOf('--cookies') + 1];
+        if (cookiePath && require('fs').existsSync(cookiePath)) {
+            const content = require('fs').readFileSync(cookiePath, 'utf8');
+            const lines = content.split('\n');
+            const pairs = [];
+            for (const line of lines) {
+                if (!line.trim() || line.startsWith('#')) continue;
+                const parts = line.split('\t');
+                if (parts.length >= 7) pairs.push(`${parts[5].trim()}=${parts[6].trim()}`);
+            }
+            rawCookie = pairs.join('; ');
+        }
+    }
+
+    info = await extractors.getInfo(urlToUse, { cookie: rawCookie || cookieArgs.join('; ') }).catch(() => null);
   }
 
   if (!info) return { info: null, streamURL };

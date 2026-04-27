@@ -99,6 +99,15 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
 
   let targetUrl = normalizeUrl(url);
 
+  const onProgress = (status, progress, subStatus, details) => {
+    if (clientId) sendEvent(clientId, { 
+      status: status || 'fetching_info', 
+      progress, 
+      subStatus: subStatus || 'Analysing...', 
+      details 
+    });
+  };
+
   // fix double-pasted urls
   if (targetUrl.includes('http') && targetUrl.lastIndexOf('http') > 0) {
     targetUrl = targetUrl.substring(targetUrl.lastIndexOf('http'));
@@ -108,21 +117,23 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
   const isYouTube = targetUrl.includes("youtube.com") || targetUrl.includes("youtu.be");
 
   // expand links
-  if (url.includes("bili.im") || url.includes("fb.watch") || url.includes("fb.gg") || url.includes("youtu.be") || url.includes("share/r") || url.includes("vt.tiktok.com") || url.includes("on.soundcloud.com"))
+  if (url.includes("bili.im") || url.includes("fb.watch") || url.includes("fb.gg") || url.includes("youtu.be") || url.includes("share/r") || url.includes("vt.tiktok.com") || url.includes("on.soundcloud.com")) {
+    if (clientId) sendEvent(clientId, { status: "fetching_info", progress: 12, subStatus: "Expanding short-links...", details: "NETWORK: RESOLVING_REDIRECTS" });
     targetUrl = await expandShortUrl(url);
+  }
 
   const cacheKey = `${targetUrl}_${cookieArgs.join("_")}`;
 
   // wait for prefetch
   if (prefetchPromises.has(cacheKey)) {
-      if (clientId) sendEvent(clientId, { text: "syncing uplink...", type: "info" });
+      if (clientId) sendEvent(clientId, { status: "fetching_info", progress: 15, subStatus: "Syncing with uplink...", details: "CACHE: AWAITING_PREFETCH_COMPLETION" });
       console.log(`[Prefetch] Waiting for ongoing warm-up for ${targetUrl}...`);
       await prefetchPromises.get(cacheKey);
   }
 
   const cached = metadataCache.get(cacheKey);
   if (cached && !forceRefresh && (Date.now() - cached.timestamp < METADATA_EXPIRY)) {
-    if (clientId) sendEvent(clientId, { text: "cache hit", type: "success" });
+    if (clientId) sendEvent(clientId, { status: "fetching_info", progress: 28, subStatus: "Cache Hit!", details: "REGISTRY: RETRIEVING_PERSISTENT_METADATA" });
     return cached.data;
   }
 
@@ -187,10 +198,6 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
      }
 
      // fetch spotify metadata
-     const onProgress = (status, progress, extra) => {
-        if (clientId) sendEvent(clientId, { status, progress, ...extra });
-     };
-     
      const { metadata } = await fetchInitialMetadata(targetUrl, onProgress, Date.now());
      
      // refresh preview
@@ -290,7 +297,7 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
   // fast path
   if ((isYouTube || targetUrl.includes('tiktok.com')) && !forceRefresh) {
     try {
-      const jsInfo = await extractors.getInfo(targetUrl);
+      const jsInfo = await extractors.getInfo(targetUrl, { onProgress });
       if (jsInfo && jsInfo.formats && jsInfo.formats.length > 0) {
         console.log(`[Info] ${targetUrl} handled by JS (Fast-Path)`);
         if (clientId) sendEvent(clientId, { text: "bypass locked", type: "success" });
@@ -328,22 +335,25 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
 
         prefetchPromises.set(cacheKey, prefetch);
 
-        // wait for size (TikTok specific)
-        if (targetUrl.includes('tiktok.com') && (!jsInfo.formats[0].filesize)) {
-           console.log(`[Info] Waiting for TikTok metadata (Size/HD)...`);
+        const { prepareFinalResponse } = require('../../utils/response.util');
+
+        // wait for size
+        const needsSize = !jsInfo.formats[0]?.filesize || jsInfo.formats[0].filesize === 0;
+        if ((isYouTube || targetUrl.includes('tiktok.com')) && needsSize) {
+           console.log(`[Info] Waiting for ${isYouTube ? 'YouTube' : 'TikTok'} metadata (Size/HD)...`);
            await Promise.race([
                prefetch,
-               new Promise(r => setTimeout(r, 2000))
+               new Promise(r => setTimeout(r, 300))
            ]);
            const updated = metadataCache.get(cacheKey);
            if (updated && updated.data.formats?.[0]?.filesize) {
-               console.log(`[Info] TikTok metadata recovered from prefetch`);
-               return updated.data;
+               return await prepareFinalResponse(updated.data, false, null, targetUrl);
            }
         }
 
-        return jsInfo;
-      }
+        return await prepareFinalResponse(jsInfo, false, null, targetUrl);
+        }
+
     } catch (e) {
       console.warn(`[Info] JS Fast-Path failed for ${targetUrl}:`, e.message);
     }
@@ -355,7 +365,27 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
   if (!isYouTube) {
     // try js extractor
     try {
-      const jsInfo = await extractors.getInfo(targetUrl, { cookie: cookieArgs.join('; ') });
+      // parse cookies
+      let rawCookie = null;
+      if (cookieArgs && cookieArgs.includes('--cookies')) {
+          const cookiePath = cookieArgs[cookieArgs.indexOf('--cookies') + 1];
+          if (cookiePath && require('fs').existsSync(cookiePath)) {
+              const content = require('fs').readFileSync(cookiePath, 'utf8');
+              const lines = content.split('\n');
+              const pairs = [];
+              for (const line of lines) {
+                  if (!line.trim() || line.startsWith('#')) continue;
+                  const parts = line.split('\t');
+                  if (parts.length >= 7) pairs.push(`${parts[5].trim()}=${parts[6].trim()}`);
+              }
+              rawCookie = pairs.join('; ');
+          }
+      }
+
+      const jsInfo = await extractors.getInfo(targetUrl, { 
+        cookie: rawCookie || cookieArgs.join('; '),
+        onProgress
+      });
       
       // check hd
       const hasHD = jsInfo && jsInfo.formats && jsInfo.formats.some(f => 
@@ -364,7 +394,8 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
       );
 
       // ytdlp fallback
-      if (isSocial && jsInfo && !hasHD) {
+      const isFbStory = targetUrl.includes('/stories/');
+      if (isSocial && jsInfo && !hasHD && !isFbStory) {
         console.log(`[Info] JS only found limited formats for ${targetUrl}, trying yt-dlp for higher quality...`);
         if (clientId) sendEvent(clientId, { text: "Low resolution detected. Recalibrating sensors...", type: "info" });
       } else if (jsInfo && jsInfo.formats && jsInfo.formats.length > 0) {
@@ -379,8 +410,14 @@ async function getVideoInfo(url, cookieArgs = [], forceRefresh = false, signal =
   }
 
   // fallback to ytdlp
+  const isFbStory = targetUrl.includes('/stories/');
+  if (isFbStory) {
+      console.log(`[Info] ${targetUrl} failed JS extraction. Blocking yt-dlp fallback.`);
+      throw new Error("Could not extract Facebook Story media. Ensure cookies are valid.");
+  }
+
   console.log(`[Info] ${targetUrl} falling back to yt-dlp`);
-  if (clientId) sendEvent(clientId, { text: "Bypassing quantum path. Using heavy-lift engine...", type: "info" });
+  if (clientId) sendEvent(clientId, { status: "fetching_info", progress: 22, subStatus: "Bypassing quantum path...", details: "Using heavy-lift engine" });
   const info = await runYtdlpInfo(targetUrl, cookieArgs, signal);
   metadataCache.set(cacheKey, { data: info, timestamp: Date.now() });
   return info;

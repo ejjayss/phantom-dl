@@ -65,11 +65,15 @@ exports.getVideoInformation = async (req, res) => {
     let info = null;
     let cookieArgs = await cookieArgsPromise;
 
+    if (clientId) await logExtractionSteps(clientId, serviceName, 1);
+
     // try js path
     info = await getVideoInfo(videoURL, cookieArgs, false, null, clientId).catch((err) => {
         console.error(`[VideoInfo] Extraction failed:`, err.message);
         return null;
     });
+
+    if (clientId) await logExtractionSteps(clientId, serviceName, 3);
 
     if (!info || !info.formats) {
       return res.json({
@@ -149,7 +153,11 @@ exports.getStreamUrls = async (req, res) => {
     const audioTunnel = buildProxyUrl(req, finalAudioFormat, resolvedTargetURL);
 
     let emeExtension = isAudioOnly ? finalAudioFormat?.ext || 'mp3' : 'mp4';
-    if (finalVideoFormat) emeExtension = 'mp4';
+    if (formatId === 'photo') {
+        emeExtension = requestedFormat?.extension || 'jpg';
+    } else if (finalVideoFormat) {
+        emeExtension = 'mp4';
+    }
 
     const filename = getSanitizedFilename(info.title, info.uploader, emeExtension, videoURL.includes('spotify.com'));
     const outputMeta = getOutputMetadata(isAudioOnly, emeExtension, info);
@@ -282,7 +290,12 @@ exports.convertVideo = async (req, res) => {
 
   const isSpotifyRequest = videoURL.includes('spotify.com');
   const timestamp = new Date().toLocaleTimeString('en-US', { hour12: true, hour: 'numeric', minute: '2-digit', second: '2-digit' });
-  const filename = getSanitizedFilename(data.title || 'video', data.artist, format, isSpotifyRequest);
+
+  // force correct extension for photos
+  let finalFormat = format;
+  if (formatId === 'photo') finalFormat = 'jpg';
+
+  const filename = getSanitizedFilename(data.title || 'video', data.artist, finalFormat, isSpotifyRequest);
 
   console.log(`[${timestamp}] [Turbo] Starting Server-Side muxing for: ${filename}`);
 
