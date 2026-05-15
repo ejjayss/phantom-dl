@@ -48,7 +48,7 @@ def launch():
     def run_separation_task(task_id, temp_path, engine, stems):
         try:
             res = remix_audio_dual_gpu(str(temp_path), engine, stems)
-            v, d, b, o, g, p, chords, beats, sheet, zip_p, reason = res
+            v, d, b, o, g, p, chords, beats, _, zip_p, _ = res
             tasks[task_id] = {
                 "status": "success",
                 "data": {
@@ -116,7 +116,6 @@ def launch():
         app.add_api_route("/download", download_file, methods=["GET"])
         
         import uvicorn
-        import os
         gr.mount_gradio_app(app, ui, path="/")
         host = os.getenv("HOST", "127.0.0.1")
         uvicorn.run(app, host=host, port=API_PORT)

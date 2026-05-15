@@ -1,10 +1,10 @@
 import { spawn, ChildProcess } from "node:child_process";
 import { PassThrough, Readable } from "node:stream";
 import fs from "node:fs";
-import path from "node:path";
 import { COMMON_ARGS, USER_AGENT, CACHE_DIR } from "./config.js";
 import { getVideoInfo } from "./info.js";
 import { VideoInfo, Format } from "../../types/index.js";
+import path from "node:path";
 
 export interface StreamOptions {
   format: string;
@@ -19,6 +19,12 @@ export interface StreamerProcess extends PassThrough {
 
 interface Extractor {
   getStream: (info: VideoInfo, options?: Record<string, unknown>) => Promise<Readable>;
+}
+
+function destroyStream(stream: unknown) {
+  if (stream && typeof (stream as { destroy?: () => void }).destroy === 'function') {
+    (stream as { destroy: () => void }).destroy();
+  }
 }
 
 async function handleTurboMux(
@@ -85,10 +91,7 @@ async function handleTurboMux(
   if (pipe3) {
     audioStream.pipe(pipe3);
   } else {
-    // If destroy doesn't exist on audioStream, just ignore
-    if (typeof (audioStream as any).destroy === 'function') {
-        (audioStream as any).destroy();
-    }
+    destroyStream(audioStream);
     throw new Error('ffmpeg pipe:3 unavailable');
   }
 
@@ -101,8 +104,8 @@ async function handleTurboMux(
   });
 
   combinedStdout.kill = () => {
-    if (typeof (videoStream as any).destroy === 'function') (videoStream as any).destroy();
-    if (typeof (audioStream as any).destroy === 'function') (audioStream as any).destroy();
+    destroyStream(videoStream);
+    destroyStream(audioStream);
     controller.abort();
   };
   
@@ -151,13 +154,13 @@ async function handlePureJSStream(
     });
 
     combinedStdout.kill = () => {
-      if (typeof rawStream.destroy === "function") rawStream.destroy();
+      destroyStream(rawStream);
       controller.abort();
     };
   } else {
     rawStream.pipe(combinedStdout);
     combinedStdout.kill = () => {
-      if (typeof rawStream.destroy === "function") rawStream.destroy();
+      destroyStream(rawStream);
     };
   }
 
@@ -286,8 +289,8 @@ function getStreamMeta(info: VideoInfo, url: string) {
   return { extractorKey, isSpotify, platform };
 }
 
-function checkJSStream(extractorKey: string, format: string) {
-  return ['facebook', 'instagram', 'soundcloud', 'youtube'].includes(extractorKey);
+function checkJSStream(extractorKey: string) {
+  return ['facebook', 'instagram', 'soundcloud'].includes(extractorKey);
 }
 
 export function streamDownload(url: string, options: StreamOptions, cookieArgs: string[] = [], preFetchedInfo: VideoInfo | null = null): StreamerProcess {
@@ -300,11 +303,12 @@ export function streamDownload(url: string, options: StreamOptions, cookieArgs: 
       const info: VideoInfo = preFetchedInfo || await getVideoInfo(url, cookieArgs) || {} as VideoInfo;
       const { extractorKey, platform } = getStreamMeta(info, url);
       const { getExtractor } = await import('../extractors/index.js');
-      const extractor = (info.is_js_info && extractorKey) ? await getExtractor(url) as Extractor : null;
+      
+      const extractor = extractorKey ? await getExtractor(url) as Extractor : null;
       const formats = Array.isArray(info.formats) ? info.formats : [];
       const selectedFormat = formats.find((f: Format) => String(f.format_id) === String(formatId)) || formats[0];
       
-      if (extractor && checkJSStream(extractorKey, format)) {
+      if (extractor && checkJSStream(extractorKey)) {
         try {
           await handlePureJSStream(url, info, options, extractor, selectedFormat, combinedStdout, platform, extractorKey);
           return;
@@ -323,7 +327,7 @@ export function streamDownload(url: string, options: StreamOptions, cookieArgs: 
              const { getQuantumStream } = await import('../../utils/proxy.util.js');
              const directStream = await getQuantumStream(selectedFormat.url, { 
                  'User-Agent': USER_AGENT, 
-                 ...(selectedFormat as any).http_headers 
+                 ...((selectedFormat as unknown as { http_headers?: Record<string, string> }).http_headers || {})
              });
              
              directStream.on('error', (err: NodeJS.ErrnoException) => {
@@ -335,7 +339,7 @@ export function streamDownload(url: string, options: StreamOptions, cookieArgs: 
              directStream.on('end', () => combinedStdout.emit("progress", 100));
              
              combinedStdout.kill = () => {
-                 if (typeof (directStream as any).destroy === 'function') (directStream as any).destroy();
+                 destroyStream(directStream);
              };
              return;
           } catch(e: unknown) {
@@ -356,12 +360,12 @@ export function streamDownload(url: string, options: StreamOptions, cookieArgs: 
           return spawn("yt-dlp", currentArgs);
       };
 
+      const noop = () => { /* no further retry */ };
+
       proc = spawnYtdlp(useCache);
       handleYtdlpOutput(proc, format, combinedStdout, useCache, () => {
           proc = spawnYtdlp(false);
-          handleYtdlpOutput(proc, format, combinedStdout, false, () => {
-              console.log("[Streamer] retry failed");
-          });
+          handleYtdlpOutput(proc, format, combinedStdout, false, noop);
       });
     } catch (err: unknown) {
       console.error('[Streamer] fatal:', (err as Error).message);
