@@ -100,8 +100,8 @@ export function parseGraphql(gqlData: unknown, currentData: RawExtractedData): R
 
 function findJsonData(html: string, cheerioDoc: ReturnType<typeof load>): EmbedJsonData | null {
     try {
-        const jsonMatch = html.match(/window\.__additionalDataLoaded\s*\(.*,\s*(\{.*\})\s*\);/u) || 
-                          html.match(/window\._sharedData\s*=\s*(\{.*\});/u);
+        const jsonMatch = html.match(/window\.__additionalDataLoaded\s*\([\s\S]*?,\s*(\{[\s\S]*?\})\s*\);/u) || 
+                          html.match(/window\._sharedData\s*=\s*(\{[\s\S]*?\});/u);
         
         if (jsonMatch) return JSON.parse(jsonMatch[1]) as EmbedJsonData;
 

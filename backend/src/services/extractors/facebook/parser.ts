@@ -196,7 +196,7 @@ function processThumbnail(html: string, isStory: boolean, uniqueFormats: Map<str
     if (thumbnail?.startsWith('"')) {
         try { thumbnail = JSON.parse(thumbnail); } catch { /* ignore */ }
     }
-    if (thumbnail) thumbnail = (thumbnail as string).replace(/\\\\/gu, '');
+    if (thumbnail) thumbnail = (thumbnail as string).replace(/\\/gu, '');
     return thumbnail;
 }
 

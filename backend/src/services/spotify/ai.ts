@@ -16,7 +16,7 @@ type GetModelFn = (options: { model: string }) => {
 };
 
 const client = (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== "")
-    ? new (GoogleGenAI as unknown as { new(key: string): { getGenerativeModel: GetModelFn } })(process.env.GEMINI_API_KEY)
+    ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) as unknown as { getGenerativeModel: GetModelFn }
     : null;
 
 export interface TrackMetadata {
@@ -55,7 +55,9 @@ async function queryGroq(promptText: string): Promise<AIQueryResult | null> {
     );
     if (response.ok) {
       const data: GroqResponse = await response.json();
-      return JSON.parse(data.choices[0].message.content) as AIQueryResult;
+      const content = data.choices?.[0]?.message?.content;
+      if (!content) return null;
+      return JSON.parse(content.trim().replace(/```json|```/gu, "")) as AIQueryResult;
     }
   } catch (error: unknown) {
     const err = error as Error;

@@ -1,4 +1,4 @@
-import * as fs from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { sendEvent } from './sse.util.js';
 import { getCookieType } from './video.util.js';
 import { downloadCookies } from './cookie.util.js';
@@ -21,7 +21,7 @@ export async function getCookieArgs(videoURL: string, clientId: string | undefin
   return cookiesPath ? ['--cookies', cookiesPath] : [];
 }
 
-export async function initializeSession(clientId: string | undefined, status = 'initializing'): Promise<void> {
+export function initializeSession(clientId: string | undefined, status = 'initializing'): void {
   if (!clientId) return;
   sendEvent(clientId, {
     status: (status === 'fetching_info' ? 'initializing' : status) as SSEEvent['status'],
@@ -31,7 +31,7 @@ export async function initializeSession(clientId: string | undefined, status = '
   });
 }
 
-export async function logExtractionSteps(clientId: string | undefined, serviceName: string, step = 1): Promise<void> {
+export function logExtractionSteps(clientId: string | undefined, serviceName: string, step = 1): void {
   if (!clientId) return;
   const steps = [
     { progress: 12, subStatus: `Extracting ${serviceName} Metadata...`, details: 'ENGINE_YTDLP: INITIATING_CORE_EXTRACTION' },
@@ -96,12 +96,12 @@ export async function resolveConvertTarget(videoURL: string, targetURL: string |
   if (videoURL.includes('spotify.com')) {
       let info: VideoInfo | null = await getVideoInfo(videoURL, cookieArgs).catch(() => null);
       
-      if (info && info.isPartial) {
+      if (info?.isPartial) {
           // wait background resolution
           info = await getVideoInfo(videoURL, cookieArgs, false).catch(() => null);
       }
       
-      if (info && (info.target_url || info.targetUrl)) {
+      if (info?.target_url || info?.targetUrl) {
           const resolved = (info.target_url || info.targetUrl) as string;
           return resolved;
       }
@@ -129,10 +129,10 @@ export async function resolveTargetFormat(
     
     // parse cookies
     let rawCookie: string | null = null;
-    if (cookieArgs && cookieArgs.includes('--cookies')) {
+    if (cookieArgs?.includes('--cookies')) {
         const cookiePath = cookieArgs[cookieArgs.indexOf('--cookies') + 1];
-        if (cookiePath && fs.existsSync(cookiePath)) {
-            const content = fs.readFileSync(cookiePath, 'utf8');
+        if (cookiePath && existsSync(cookiePath)) {
+            const content = readFileSync(cookiePath, 'utf8');
             const lines = content.split('\n');
             const pairs: string[] = [];
             for (const line of lines) {

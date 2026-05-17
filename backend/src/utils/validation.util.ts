@@ -21,7 +21,7 @@ export function isSupportedUrl(url: string | null | undefined): boolean {
     const parsed = new URL(url);
     return SUPPORTED_DOMAINS.some(
       (domain) =>
-        parsed.hostname === domain || parsed.hostname.endsWith("." + domain),
+        parsed.hostname === domain || parsed.hostname.endsWith(`.${domain}`),
     );
   } catch {
     return false;
@@ -67,7 +67,7 @@ export function isValidProxyUrl(url: string | null | undefined): boolean {
     const parsed = new URL(url);
     return PROXY_ALLOWED_DOMAINS.some(
       domain =>
-        parsed.hostname === domain || parsed.hostname.endsWith('.' + domain)
+        parsed.hostname === domain || parsed.hostname.endsWith(`.${domain}`)
     );
   } catch {
     return false;

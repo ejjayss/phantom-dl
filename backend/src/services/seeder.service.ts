@@ -23,11 +23,11 @@ async function resolveAndSaveTrack(
 ): Promise<boolean> {
   const trackId =
     track.id ||
-    (track.uri && track.uri.includes(":track:")
-      ? track.uri.split(":").pop()
+    (track.uri?.includes(':track:')
+      ? track.uri?.split(':').pop()
       : null) ||
-    (track.url && track.url.includes("track/")
-      ? track.url.split("track/").pop()?.split("?")[0]
+    (track.url?.includes('track/')
+      ? track.url?.split('track/').pop()?.split('?')[0]
       : null);
   const trackUrl =
     track.external_urls?.spotify ||
@@ -47,32 +47,31 @@ async function resolveAndSaveTrack(
     trackUrl,
     [],
     (status: string, progress: number, message?: string, detailsStr?: string) => {
-      let details: string | undefined = undefined;
+      let details: string | undefined;
       if (detailsStr) {
         try {
           const parsed = JSON.parse(detailsStr);
           details = parsed.details;
-        } catch {
-          // ignore
-        }
+        } catch { /* ignore */ }
       }
-      if (clientId)
+      if (clientId) {
         sendEvent(clientId, {
-          status: "seeding",
-          subStatus: `Scanning: "${track.name} by ${track.artists?.[0]?.name || "Unknown"}"`,
-          details,
+          status: 'seeding',
+          subStatus: `Scanning: "${track.name || 'Unknown'} by ${track.artists?.[0]?.name || 'Unknown'}"`,
+          details
         });
+      }
     },
   );
 
-  if (result && result.isIsrcMatch && !result.fromBrain) {
-    const info = await getVideoInfo(result.targetUrl!);
+  if (result?.targetUrl && result?.isIsrcMatch && !result?.fromBrain) {
+    const info = await getVideoInfo(result.targetUrl);
     if (info) {
       await saveToBrain(trackUrl, {
         ...result,
         cover: result.imageUrl,
         formats: processVideoFormats(info),
-        audioFormats: processAudioFormats(info),
+        audioFormats: processAudioFormats(info)
       } as unknown as SpotifyMetadata);
       console.log(`[Seeder] [OK] "${track.name}" locked into Permanent Memory.`);
       return true;
@@ -100,7 +99,7 @@ export async function processBackgroundTracks(tracks: SeedTrack[], clientId: str
       await new Promise((r) => setTimeout(r, 5000));
     } catch (err: unknown) {
       const error = err as Error;
-      console.error(`[Seeder] [ERROR] Track processing failed:`, error.message);
+      console.error('[Seeder] [ERROR] Track processing failed:', error.message);
     }
   }
   console.log(

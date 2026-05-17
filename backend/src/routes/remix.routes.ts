@@ -241,7 +241,8 @@ router.get('/stems/:id/:file', (req: Request, res: Response) => {
 
 router.get('/history', async (_req: Request, res: Response) => {
   if (!db) {
-    return res.json([]);
+    res.json([]);
+    return;
   }
   try {
     const result = await (db as { execute(query: string): Promise<{ rows: { id: number; name: string; stems: string; chords: string; beats: string; tempo: number; engine: string; created_at: string; }[] }> }).execute("SELECT * FROM remix_history ORDER BY created_at DESC LIMIT 15");
@@ -255,51 +256,66 @@ router.get('/history', async (_req: Request, res: Response) => {
       engine: row.engine,
       date: new Date(row.created_at).toLocaleDateString()
     }));
-    return res.json(history);
+    res.json(history);
+    return;
   } catch (_err) {
-    return res.status(500).json({ error: 'Failed to fetch history' });
+    res.status(500).json({ error: 'Failed to fetch history' });
+    return;
   }
 });
 
 router.post('/rename', async (req: Request, res: Response) => {
   const { id, name } = req.body as { id: string; name: string };
   if (!db) {
-    return res.status(500).json({ error: 'DB not initialized' });
+    res.status(500).json({ error: 'DB not initialized' });
+    return;
   }
   try {
     await db.execute({ sql: "UPDATE remix_history SET name = ? WHERE id = ?", args: [name, id] });
-    return res.json({ success: true });
+    res.json({ success: true });
+    return;
   } catch (_err) {
-    return res.status(500).json({ error: 'Failed to rename' });
+    res.status(500).json({ error: 'Failed to rename' });
+    return;
   }
 });
 
 router.delete('/delete/:id', async (req: Request, res: Response) => {
   const id = String(req.params.id);
   if (!db) {
-    return res.status(500).json({ error: 'DB not initialized' });
+    res.status(500).json({ error: 'DB not initialized' });
+    return;
   }
   try {
     await db.execute({ sql: "DELETE FROM remix_history WHERE id = ?", args: [id] });
     const targetDir = path.join(STEMS_BASE_DIR, id);
     if (fs.existsSync(targetDir)) fs.rmSync(targetDir, { recursive: true, force: true });
-    return res.json({ success: true });
+    res.json({ success: true });
+    return;
   } catch (_err: unknown) {
-    return res.status(500).json({ error: 'Failed to delete' });
+    res.status(500).json({ error: 'Failed to delete' });
+    return;
   }
 });
 
 router.get('/export/:id', async (req: Request, res: Response) => {
   const id = String(req.params.id);
-  if (!db) return res.status(500).json({ error: 'DB not initialized' });
+  if (!db) {
+    res.status(500).json({ error: 'DB not initialized' });
+    return;
+  }
   try {
     const result = await (db as { execute: (options: { sql: string; args: string[] }) => Promise<{ rows: Array<{ id: string; name: string; stems: string; chords: string; beats: string; tempo: number; engine: string; }> }> }).execute({ sql: "SELECT * FROM remix_history WHERE id = ?", args: [id] });
-    if (result.rows.length === 0) return res.status(404).send('Not found');
+    if (result.rows.length === 0) {
+      res.status(404).send('Not found');
+      return;
+    }
     const row = result.rows[0];
     const targetDir = path.join(STEMS_BASE_DIR, id);
     
     if (!fs.existsSync(targetDir)) {
-      return res.status(404).send('Project directory not found on server');
+      res.status(404).send('Project directory not found on server');
+      return;
     }
 
     const metadata = { 
@@ -314,7 +330,7 @@ router.get('/export/:id', async (req: Request, res: Response) => {
     
     fs.writeFileSync(path.join(targetDir, 'project.json'), JSON.stringify(metadata, null, 2));
     
-    const safeName = (row.name || row.id).replace(/["\r\n]/g, '_');
+    const safeName = (row.name || row.id).replace(/["\r\n]/gu, '_');
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${safeName}.zip"`);
     
@@ -332,12 +348,11 @@ router.get('/export/:id', async (req: Request, res: Response) => {
         if (!res.headersSent) res.status(500).send('Zip generation failed');
       }
     });
-    return;
   } catch (err) {
     console.error('Export exception:', err);
-    if (!res.headersSent) return res.status(500).send('Export failed');
-    return;
+    if (!res.headersSent) res.status(500).send('Export failed');
   }
+  return;
 });
 
 router.get('/extract/:id', async (req: Request, res: Response) => {
@@ -346,18 +361,24 @@ router.get('/extract/:id', async (req: Request, res: Response) => {
   const mixPath = path.join(projectDir, 'temp_mix.wav');
   if (!fs.existsSync(mixPath)) {
     const stemsToMix = ['vocals', 'drums', 'bass', 'other', 'guitar', 'piano']
-      .map(s => path.join(projectDir, s + ".wav"))
+      .map(s => path.join(projectDir, `${s}.wav`))
       .filter(p => fs.existsSync(p));
-    if (stemsToMix.length === 0) return res.status(404).json({ error: 'Audio not found' });
+    if (stemsToMix.length === 0) {
+        res.status(404).json({ error: 'Audio not found' });
+        return;
+    }
     try {
       await new Promise<void>((resolve, reject) => {
         const ffmpegArgs: string[] = [];
         stemsToMix.forEach(s => ffmpegArgs.push('-i', s));
         ffmpegArgs.push('-filter_complex', `amix=inputs=${stemsToMix.length}:duration=longest`, '-y', mixPath);
         const ff = spawn('ffmpeg', ffmpegArgs);
-        ff.on('close', code => code === 0 ? resolve() : reject(new Error("FFmpeg failed")));
+        ff.on('close', code => (code === 0 ? resolve() : reject(new Error('FFmpeg failed'))));
       });
-    } catch (_e: unknown) { return res.status(500).json({ error: 'Failed to prepare audio' }); }
+    } catch (_e: unknown) {
+        res.status(500).json({ error: 'Failed to prepare audio' });
+        return;
+    }
   }
   try {
       type DbResult = { rows: { chords: string }[] };
@@ -367,8 +388,12 @@ router.get('/extract/:id', async (req: Request, res: Response) => {
       const dbResult = await dbClient.execute({ sql: "SELECT chords FROM remix_history WHERE id = ?", args: [id] });
       if (dbResult.rows.length > 0) engineChords = JSON.parse(dbResult.rows[0].chords) as string[];
       const data = await extractSongData(mixPath, engineChords.map(s => ({ chord: String(s), is_passing: false })));
-      return res.json(data);
-  } catch (error: unknown) { return res.status(500).json({ error: error instanceof Error ? error.message : String(error) }); }
+      res.json(data);
+      return;
+  } catch (error: unknown) {
+      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+      return;
+  }
 });
 
 export default router;
