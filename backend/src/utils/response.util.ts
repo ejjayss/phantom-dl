@@ -1,5 +1,5 @@
 import { Response } from "express";
-import { VideoInfo, SpotifyMetadata, Format } from '../types/index.js';
+import { VideoInfo, SpotifyMetadata, Format, FinalResponse } from '../types/index.js';
 import { processVideoFormats, processAudioFormats } from "./format.util.js";
 import {
   normalizeTitle,
@@ -13,13 +13,13 @@ export async function prepareFinalResponse(
   isSpotify: boolean, 
   spotifyData: SpotifyMetadata | null, 
   videoURL: string
-) {
-  const finalTitle = normalizeTitle(info as any);
-  const finalArtist = normalizeArtist(info as any);
+): Promise<FinalResponse> {
+  const finalTitle = normalizeTitle(info);
+  const finalArtist = normalizeArtist(info);
   
   // image recovery
-  let spotifyImg = spotifyData?.cover || spotifyData?.thumbnail || info?.thumbnail || info?.cover || info?.thumbnail;
-  let finalThumbnail = getBestThumbnail(info as any);
+  const spotifyImg = spotifyData?.cover || spotifyData?.thumbnail || info?.thumbnail || info?.cover;
+  let finalThumbnail = getBestThumbnail(info);
   
   if (isSpotify && spotifyImg) {
     finalThumbnail = await proxyThumbnailIfNeeded(spotifyImg, videoURL);
@@ -46,11 +46,11 @@ export async function prepareFinalResponse(
   return {
     id: info.id || spotifyData?.id || videoURL,
     title: isSpotify ? (spotifyData?.title || info.title) : finalTitle,
-    artist: isSpotify ? (spotifyData?.artist || info.artist) : finalArtist,
+    artist: (isSpotify ? (spotifyData?.artist || info.artist) : finalArtist) || "Unknown",
     uploader: isSpotify ? (spotifyData?.artist || info.artist || info.uploader) : (finalArtist || info.uploader),
     album: isSpotify ? (spotifyData?.album || info.album || "") : (info.album || ""),
-    cover: finalThumbnail,
-    thumbnail: finalThumbnail,
+    cover: finalThumbnail || "/logo.webp",
+    thumbnail: finalThumbnail || "/logo.webp",
     duration: info.duration,
     previewUrl: isSpotify ? (spotifyData?.previewUrl || info.previewUrl) : null,
     formats: formats,
@@ -98,7 +98,7 @@ export function setupConvertResponse(res: Response, filename: string, format: st
   };
 
   const safeName = encodeURIComponent(filename);
-  const asciiName = filename.replaceAll(/[^\x20-\x7E]/g, '');
+  const asciiName = filename.replaceAll(/[^\x20-\x7E]/gu, '');
   
   res.setHeader(
     "Content-Disposition",
