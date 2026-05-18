@@ -1,5 +1,6 @@
 import { Worker } from 'bullmq';
 import { connection } from '../../utils/queue.util.js';
+import os from 'node:os';
 
 const downloadWorker = new Worker('downloads', async (job) => {
   const { weight } = job.data;
@@ -9,9 +10,10 @@ const downloadWorker = new Worker('downloads', async (job) => {
     await new Promise(r => setTimeout(r, 2000));
     return { success: true };
   }
+  return { success: false, message: 'unknown job name' };
 }, { 
   connection,
-  concurrency: 1
+  concurrency: Math.max(1, os.cpus().length - 1)
 });
 
 downloadWorker.on('completed', job => {
