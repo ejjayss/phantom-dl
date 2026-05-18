@@ -5,6 +5,7 @@ import { COMMON_ARGS, USER_AGENT, CACHE_DIR } from "./config.js";
 import { getVideoInfo } from "./info.js";
 import { VideoInfo, Format } from "../../types/index.js";
 import path from "node:path";
+import { getTraceId } from "../../utils/trace.util.js";
 
 export interface StreamOptions {
   format: string;
@@ -27,6 +28,33 @@ function destroyStream(stream: unknown) {
   }
 }
 
+function gracefulKill(proc: ChildProcess | null) {
+  if (!proc || !proc.pid || proc.killed || proc.exitCode !== null) return;
+  
+  const tid = getTraceId() || 'global';
+  const pid = proc.pid;
+  console.log(`[Streamer] [${tid}] Attempting graceful shutdown of PGID ${pid}...`);
+  
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ESRCH') proc.kill('SIGTERM');
+  }
+
+  const killTimeout = setTimeout(() => {
+    if (proc && !proc.killed && proc.exitCode === null) {
+      console.warn(`[Streamer] [${tid}] PGID ${pid} still alive after SIGTERM, escalating to SIGKILL.`);
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ESRCH') proc.kill('SIGKILL');
+      }
+    }
+  }, 2000);
+
+  proc.on('exit', () => clearTimeout(killTimeout));
+}
+
 async function handleTurboMux(
   url: string,
   info: VideoInfo,
@@ -37,7 +65,8 @@ async function handleTurboMux(
   extractorKey: string
 ) {
   const { formatId, format } = options;
-  console.log(`[Streamer] Turbo-Muxing enabled for: ${selectedFormat.format_id}`);
+  const tid = getTraceId() || 'global';
+  console.log(`[Streamer] [${tid}] Turbo-Muxing enabled for: ${selectedFormat.format_id}`);
   
   const videoStream = await extractor.getStream(info, { formatId, format, type: 'video' });
   let audioStream;
@@ -75,8 +104,13 @@ async function handleTurboMux(
     '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '1000000', 'pipe:1'
   ], {
     stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-    signal: controller.signal
+    signal: controller.signal,
+    detached: true
   });
+
+  // drain stderr
+  if (ffmpeg.stdio[2]) (ffmpeg.stdio[2] as import('node:stream').Readable).resume();
+
 
   const handleError = (err: Error, type: string) => {
     console.error(`[Streamer] Turbo-Mux ${type} Error:`, err.message);
@@ -90,7 +124,7 @@ async function handleTurboMux(
     destroyStream(videoStream);
     destroyStream(audioStream);
     controller.abort();
-    if (!ffmpeg.killed) ffmpeg.kill('SIGKILL');
+    gracefulKill(ffmpeg);
   };
 
   const pipe3 = ffmpeg.stdio[3] as import('stream').Writable;
@@ -129,7 +163,8 @@ async function handlePureJSStream(
   extractorKey: string
 ) {
   const { formatId, format } = options;
-  console.log(`[Download] Engine: Pure-JS | Platform: ${platform} | URL: ${url}`);
+  const tid = getTraceId() || 'global';
+  console.log(`[Download] [${tid}] Engine: Pure-JS | Platform: ${platform} | URL: ${url}`);
   
   const hasAudioUrl = selectedFormat?.audio_url;
   const hasAudio = Boolean(hasAudioUrl || selectedFormat?.is_audio || (selectedFormat?.acodec && selectedFormat.acodec !== 'none'));
@@ -147,12 +182,18 @@ async function handlePureJSStream(
     const controller = new AbortController();
     const ffmpeg = spawn('ffmpeg', [
       '-i', 'pipe:0', '-vn', '-ab', '192k', '-f', 'mp3', 'pipe:1'
-    ], { signal: controller.signal });
+    ], { 
+      signal: controller.signal,
+      detached: true
+    });
+
+    if (ffmpeg.stderr) ffmpeg.stderr.resume();
+
 
     combinedStdout.kill = () => {
       destroyStream(rawStream);
       controller.abort();
-      if (!ffmpeg.killed) ffmpeg.kill('SIGKILL');
+      gracefulKill(ffmpeg);
     };
 
     const { pipeline } = await import('node:stream/promises');
@@ -248,14 +289,19 @@ function handleYtdlpOutput(
     const controller = new AbortController();
     const ffmpeg = spawn('ffmpeg', [
       '-i', 'pipe:0', '-vn', '-ab', '192k', '-f', 'mp3', 'pipe:1'
-    ], { signal: controller.signal });
+    ], { 
+      signal: controller.signal,
+      detached: true
+    });
+
+    if (ffmpeg.stderr) ffmpeg.stderr.resume();
+
     
     const originalKill = combinedStdout.kill;
     combinedStdout.kill = () => {
-      p.kill("SIGTERM");
+      gracefulKill(p);
       controller.abort();
-      if (!p.killed) p.kill("SIGKILL");
-      if (!ffmpeg.killed) ffmpeg.kill("SIGKILL");
+      gracefulKill(ffmpeg);
       if (originalKill) originalKill();
     };
 
@@ -365,7 +411,8 @@ export function streamDownload(url: string, options: StreamOptions, cookieArgs: 
           }
       }
 
-      console.log(`[Download] Engine: yt-dlp | Platform: ${platform} | URL: ${url}`);
+      const tid = getTraceId() || 'global';
+      console.log(`[Download] [${tid}] Engine: yt-dlp | Platform: ${platform} | URL: ${url}`);
       const fallbackUrl = info.target_url || url;
       const youtubeId = (info.target_url || info.webpage_url || '').match(/(?:v=|\/v\/)([0-9A-Za-z_-]{11})/)?.[1] || info.id;
       const cachedJsonPath = path.join(CACHE_DIR, 'metadata', `${youtubeId}.json`);
@@ -375,7 +422,7 @@ export function streamDownload(url: string, options: StreamOptions, cookieArgs: 
           const currentArgs = [...args];
           if (withCache) currentArgs.push("--load-info-json", cachedJsonPath);
           else currentArgs.push(fallbackUrl);
-          return spawn("yt-dlp", currentArgs);
+          return spawn("yt-dlp", currentArgs, { detached: true });
       };
 
       const noop = () => { /* no further retry */ };
@@ -392,13 +439,7 @@ export function streamDownload(url: string, options: StreamOptions, cookieArgs: 
   })();
 
   combinedStdout.kill = combinedStdout.kill || (() => { 
-      if (proc) {
-          try {
-            if (proc.pid) process.kill(-proc.pid, 'SIGKILL');
-          } catch (e) {
-            if ((e as NodeJS.ErrnoException).code !== 'ESRCH') console.error('yt-dlp kill error', e);
-          }
-      }
+      if (proc) gracefulKill(proc);
   });
   return combinedStdout;
 }
@@ -413,5 +454,5 @@ export function spawnDownload(url: string, options: StreamOptions & { tempFilePa
   } else {
     args = ["-f", formatId ? `${formatId}+ba/ba/b` : "bv*[vcodec^=avc1]+ba/b", "-S", "res,vcodec:h264", "--merge-output-format", "mp4", ...baseArgs, url];
   }
-  return spawn("yt-dlp", args);
+  return spawn("yt-dlp", args, { detached: true });
 }
