@@ -1,8 +1,11 @@
 import { lookup } from 'node:dns/promises';
-import * as dns from 'node:dns';
+import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
 import { isIP } from 'node:net';
 import { URL } from 'node:url';
 import { fetch as undiciFetch, Agent } from 'undici';
+import { createRedisClient } from './redis.util.js';
+
+const redis = createRedisClient('security');
 
 const PRIVATE_IP_RANGES = [
   /^127\./,                                  // localhost
@@ -17,8 +20,8 @@ const PRIVATE_IP_RANGES = [
   /^::1$/,                                   // IPv6 local
   /^[fF][cCdD]/,                             // IPv6 unique
   /^[fF][eE][89aAbB]/,                       // IPv6 link-local
-  /^::$/,                                    // IPv6 unspecified
-  /^[fF][fF]/,                               // IPv6 multicast
+  /^::$/,                                   // IPv6 unspecified
+  /^[fF][ff]/,                               // IPv6 multicast
   /^::ffff:(?:127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|169\.254\.|0\.|100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.|255\.255\.255\.255|22[4-9]\.|23[0-9]\.)/ // IPv4-mapped private
 ];
 
@@ -53,19 +56,23 @@ export async function resolveAndValidateHost(hostname: string): Promise<string> 
 const ssrfSafeAgent = new Agent({
   connect: {
     lookup: (hostname, options, callback) => {
-      dns.lookup(hostname, options, (err, address, family) => {
-        if (err) return callback(err, address as unknown as string, family);
+      return dnsLookup(hostname, options, (err, address, family) => {
+        if (err) {
+          callback(err, address as unknown as string, family);
+          return;
+        }
         
         const isArray = Array.isArray(address);
-        const addrsToCheck = isArray ? (address as dns.LookupAddress[]) : [{ address: address as unknown as string }];
+        const addrsToCheck = isArray ? (address as LookupAddress[]) : [{ address: address as unknown as string }];
 
         for (const addr of addrsToCheck) {
           if (!isSafeIp(addr.address)) {
-            return callback(new Error(`[SSRF BLOCK] Resolution to internal IP blocked: ${addr.address}`), address as unknown as string, family);
+            callback(new Error(`[SSRF BLOCK] Resolution to internal IP blocked: ${addr.address}`), address as unknown as string, family);
+            return;
           }
         }
         
-        // return validated IPs
+        // validate IPs
         callback(null, address as unknown as string, family);
       });
     }
@@ -77,10 +84,8 @@ const ssrfSafeAgent = new Agent({
  */
 export async function secureFetch(targetUrl: string | URL, options: RequestInit = {}): Promise<Response> {
   const parsedUrl = typeof targetUrl === 'string' ? new URL(targetUrl) : targetUrl;
-
   const normalizedHeaders = new Headers(options.headers as HeadersInit);
 
-  // allow test mocks
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
     return fetch(parsedUrl.toString(), {
       ...options,
@@ -89,7 +94,6 @@ export async function secureFetch(targetUrl: string | URL, options: RequestInit 
     });
   }
 
-  // use secure agent
   const response = await undiciFetch(parsedUrl.toString(), {
     ...(options as unknown as Record<string, unknown>),
     headers: normalizedHeaders,
@@ -98,4 +102,28 @@ export async function secureFetch(targetUrl: string | URL, options: RequestInit 
   });
 
   return response as unknown as Response;
+}
+
+export async function acquireLock(ip: string, limit = 2): Promise<boolean> {
+  const key = `lock:concurrency:${ip}`;
+  const current = await redis.incr(key);
+  
+  if (current === 1) {
+    await redis.expire(key, 1800);
+  }
+
+  if (current > limit) {
+    await redis.decr(key);
+    return false;
+  }
+  return true;
+}
+
+export async function releaseLock(ip: string): Promise<void> {
+  const key = `lock:concurrency:${ip}`;
+  await redis.decr(key);
+  const val = await redis.get(key);
+  if (val && parseInt(val) <= 0) {
+    await redis.del(key);
+  }
 }
