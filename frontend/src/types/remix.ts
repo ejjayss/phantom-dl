@@ -1,27 +1,42 @@
+export interface Chord {
+  time: number;
+  chord: string;
+  is_passing?: boolean;
+}
+
+export interface RemixProject {
+  id: string;
+  name: string;
+  stems: Record<string, string>;
+  chords: Chord[];
+  beats: number[];
+  tempo: number;
+  engine: string;
+  date: string;
+}
+
 export interface PlayerData {
+  url: string;
+  title: string;
+  artist: string;
+  cover: string;
   imageUrl?: string;
-  title?: string;
-  artist?: string;
   previewUrl?: string;
 }
 
-export interface ProjectItem {
-  id: string;
-  name: string;
-  date?: string;
-  stems?: Record<string, string>;
-  chords?: unknown[];
-  beats?: unknown[];
-  tempo?: number;
-  engine?: string;
+export interface ProjectItem extends RemixProject {
+  thumbnail?: string;
   isDemo?: boolean;
 }
 
 export interface DemoItem {
   id: string;
   name: string;
-  thumbnail?: string;
+  isDemo?: boolean;
+  thumbnail: string;
   stems: Record<string, string>;
   chordsPath: string;
-  isDemo: boolean;
+  artist?: string;
+  url?: string;
+  cover?: string;
 }

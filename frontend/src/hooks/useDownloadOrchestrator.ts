@@ -4,7 +4,7 @@ import { OrchestratorService } from '../lib/orchestrator.service';
 
 interface Format {
   formatId: string | number;
-  [key: string]: any;
+  [key: string]: string | number | boolean | undefined;
 }
 
 interface SpotifyMetadata {
@@ -55,17 +55,18 @@ export const useDownloadOrchestrator = () => {
     () =>
       new OrchestratorService({
         onStatus: (s: string) => setStatus(s),
-        onProgress: (p: number) => setTargetProgress(p),
+        onProgress: (progressVal: number) => setTargetProgress(progressVal),
         onSubStatus: (s: string) => {
           if (s.startsWith('STREAM ESTABLISHED')) {
             setSubStatus(s);
             setProgress(100);
             setTargetProgress(100);
           } else {
-            setPendingSubStatuses((prev: any[]) => [...prev, s]);
+            setPendingSubStatuses((prev: string[]) => [...prev, s]);
           }
         },
-        onLog: (msg: string) => setDesktopLogs((prev: any[]) => [...prev, msg]),
+        onLog: (msg: string) =>
+          setDesktopLogs((prev: string[]) => [...prev, msg]),
         onError: (err: unknown): void => {
           if (err instanceof Error) {
             setError(err.message);
@@ -143,7 +144,7 @@ export const useDownloadOrchestrator = () => {
           finalTitle,
           artist,
           backendUrl,
-        } as any);
+        });
       }
 
       if (!emeSuccess) {
@@ -153,12 +154,12 @@ export const useDownloadOrchestrator = () => {
           finalTitle,
           artist,
           selectedOption,
-          formatId: formatId as any,
+          formatId,
           serverClientId: clientId,
           targetUrl,
           selectedFormat,
           backendUrl,
-        } as any);
+        });
       }
     },
     [
@@ -173,7 +174,6 @@ export const useDownloadOrchestrator = () => {
       setError,
       setStatus,
       setTargetProgress,
-      setProgress,
       setSubStatus,
       setPendingSubStatuses,
       setVideoTitle,
