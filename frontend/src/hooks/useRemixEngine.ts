@@ -43,7 +43,7 @@ export const useRemixEngine = (
       if (activeKeys.length === 0) return;
 
       const master =
-        audioRefs.current['original'] || audioRefs.current[activeKeys[0]];
+        audioRefs.current.original || audioRefs.current[activeKeys[0]];
       if (!master) return;
 
       if (isPlaying && !master.paused) {
@@ -256,7 +256,9 @@ export const useRemixEngine = (
 
   const togglePlay = useCallback(() => {
     if (isPlaying) {
-      Object.values(audioRefs.current).forEach((a) => a.pause());
+      Object.values(audioRefs.current).forEach((a) => {
+        a.pause();
+      });
     } else {
       Object.values(audioRefs.current).forEach((a) =>
         a.play().catch((e) => {
