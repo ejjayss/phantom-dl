@@ -1,4 +1,4 @@
-import { beforeAll, afterEach, afterAll, vi } from 'vitest';
+import { beforeAll, afterEach, afterAll, vi, expect } from 'vitest';
 import { setupServer } from 'msw/node';
 import { HttpResponse, http } from 'msw';
 import Redis from 'ioredis-mock';
@@ -8,6 +8,133 @@ vi.mock('ioredis', () => ({
   default: Redis,
   Redis,
 }));
+
+// mock libsql
+vi.mock('@libsql/client', () => ({
+  createClient: vi.fn().mockReturnValue({
+    // skipcq: JS-0116
+    execute: vi.fn().mockImplementation(async (options) => {
+       const sql = typeof options === 'string' ? options : options.sql;
+       console.debug(`[MockDB] Executing: ${sql.substring(0, 100)}...`);
+       return { rows: [] };
+    }),
+  }),
+}));
+
+import db from '../src/utils/infra/db.util.js';
+
+interface DBClient {
+  execute: (
+    options: string | { sql: string; args?: unknown[] }
+  ) => Promise<unknown>;
+}
+
+async function initTestDb(client: DBClient) {
+  try {
+    await client.execute(`CREATE TABLE IF NOT EXISTS spotify_mappings (
+      url TEXT PRIMARY KEY,
+      title TEXT,
+      artist TEXT,
+      album TEXT,
+      imageUrl TEXT,
+      duration INTEGER,
+      isrc TEXT,
+      previewUrl TEXT,
+      youtubeUrl TEXT,
+      formats TEXT,
+      audioFormats TEXT,
+      audioFeatures TEXT,
+      year TEXT,
+      timestamp INTEGER
+    )`);
+    await client.execute('CREATE INDEX IF NOT EXISTS idx_spotify_isrc ON spotify_mappings(isrc)');
+    await client.execute('CREATE INDEX IF NOT EXISTS idx_spotify_youtube ON spotify_mappings(youtubeUrl)');
+
+    await client.execute(`CREATE TABLE IF NOT EXISTS configs (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    )`);
+
+    await client.execute(`CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      url TEXT,
+      created_at INTEGER
+    )`);
+
+    await client.execute(`CREATE TABLE IF NOT EXISTS remix_history (
+      id TEXT PRIMARY KEY,
+      name TEXT,
+      stems TEXT,
+      chords TEXT,
+      beats TEXT,
+      tempo REAL,
+      engine TEXT,
+      created_at INTEGER
+    )`);
+
+    await client.execute(`CREATE TABLE IF NOT EXISTS volatile_links (
+      url TEXT PRIMARY KEY,
+      expires_at INTEGER,
+      provider TEXT
+    )`);
+
+    console.log('[TestDB] Local SQLite schema initialized');
+  } catch (error) {
+    console.error('[TestDB] Initialization failed:', (error as Error).message);
+  }
+}
+
+vi.mock('youtubei.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('youtubei.js')>();
+  return {
+    ...actual,
+    Innertube: {
+      create: vi.fn().mockResolvedValue({
+        search: vi.fn().mockResolvedValue({
+          videos: [
+            {
+              id: 'nTbA7qrEsP0',
+              title: 'Awit Ng Bayan (Mocked)',
+              author: { name: 'Victory Worship' },
+              thumbnails: [{ url: 'https://example.com/thumb.jpg' }],
+              duration: { seconds: 338 },
+            },
+          ],
+        }),
+        getBasicInfo: vi.fn().mockResolvedValue({
+          basic_info: {
+            id: 'nTbA7qrEsP0',
+            title: 'Awit Ng Bayan (Mocked)',
+            author: 'Victory Worship',
+            duration: 338,
+            thumbnail: [{ url: 'https://example.com/thumb.jpg' }],
+          },
+          streaming_data: {
+            formats: [
+              {
+                itag: 18,
+                url: 'https://rr5---sn-n4v7kn7z.googlevideo.com/videoplayback?test18',
+                mime_type: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+                width: 640,
+                height: 360,
+                quality_label: '360p',
+              },
+              {
+                itag: 137,
+                url: 'https://rr5---sn-n4v7kn7z.googlevideo.com/videoplayback?test137',
+                mime_type: 'video/mp4; codecs="avc1.640028"',
+                width: 1920,
+                height: 1080,
+                quality_label: '1080p',
+              },
+            ],
+            adaptive_formats: [],
+          },
+        }),
+      }),
+    },
+  };
+});
 
 process.env.SPOTIFY_CLIENT_ID = 'mock-id';
 process.env.SPOTIFY_CLIENT_SECRET = 'mock-secret';
@@ -28,6 +155,30 @@ process.on('unhandledRejection', (reason) => {
 });
 
 export const handlers = [
+  http.post('https://www.youtube.com/youtubei/v1/player', () => {
+    return HttpResponse.json({
+      videoDetails: {
+        videoId: 'nTbA7qrEsP0',
+        title: 'Awit Ng Bayan (Mocked)',
+        author: 'Victory Worship',
+        lengthSeconds: '338',
+        thumbnail: {
+          thumbnails: [{ url: 'https://example.com/thumb.jpg' }],
+        },
+      },
+      streamingData: {
+        formats: [
+          {
+            itag: 18,
+            url: 'https://rr5---sn-n4v7kn7z.googlevideo.com/videoplayback?test',
+            mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+            width: 640,
+            height: 360,
+          },
+        ],
+      },
+    });
+  }),
   http.get('https://api.spotify.com/v1/tracks/:id', (req) => {
     if (req.params.id === 'error404') return new HttpResponse('Not Found', { status: 404 });
     return HttpResponse.json({
@@ -40,24 +191,6 @@ export const handlers = [
       },
       duration_ms: 338000,
       preview_url: 'https://p.scdn.co/mp3-preview/mocked',
-    });
-  }),
-  http.post('https://*.turso.io/v2/pipeline', () => {
-    return HttpResponse.json({
-      results: [
-        {
-          type: 'success',
-          response: {
-            type: 'execute',
-            result: {
-              rows: [],
-              cols: [],
-              rows_affected: 0,
-              last_insert_rowid: null,
-            },
-          },
-        },
-      ],
     });
   }),
   http.get('https://api.deezer.com/track/isrc:isrc', () => {
@@ -220,9 +353,9 @@ export const handlers = [
   }),
   http.get('https://www.facebook.com/watch/', (req) => {
     const url = new URL(req.request.url);
-    const v = url.searchParams.get('v');
-    if (v === '404') return new HttpResponse('Not Found', { status: 404 });
-    if (v === 'bad') return new HttpResponse('<html><body>No data</body></html>', { headers: { 'Content-Type': 'text/html' } });
+    const videoId = url.searchParams.get('v');
+    if (videoId === '404') return new HttpResponse('Not Found', { status: 404 });
+    if (videoId === 'bad') return new HttpResponse('<html><body>No data</body></html>', { headers: { 'Content-Type': 'text/html' } });
     return new HttpResponse('OK');
   }),
   http.get('https://www.instagram.com/reel/DFQe23tOWKz/', (req) => {
@@ -255,12 +388,15 @@ export const handlers = [
 
 export const server = setupServer(...handlers);
 
-beforeAll(() => {
+beforeAll(async () => {
   const testPath = expect.getState().testPath;
   const isLiveTest = testPath?.includes('live.test.ts');
 
   if (!isLiveTest) {
     server.listen({ onUnhandledRequest: 'bypass' });
+    if (db) {
+      await initTestDb(db);
+    }
   }
 });
 

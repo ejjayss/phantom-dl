@@ -32,6 +32,7 @@ nexstream-original.xml
 nexstream.md
 research.md
 deepsource.md
+tests.md
 
 # large files and test scripts
 *.webm
@@ -41,7 +42,7 @@ backend/test_*.js
 backend/test_*.html
 frontend/public/ffmpeg-core/
 frontend/public/libav/
-scripts/eslint-plugin-nexstream.js
+backend/test-results.xml
 BTC-ISMIR19/
 tube-extractor/
 temp.xml
