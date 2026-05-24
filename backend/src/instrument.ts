@@ -1,4 +1,4 @@
-import * as Sentry from '@sentry/node';
+import * as Sentry from '@sentry/node'; // skipcq: JS-C1003
 import { nodeProfilingIntegration } from '@sentry/profiling-node';
 
 Sentry.init({
@@ -11,9 +11,11 @@ Sentry.init({
   profilesSampleRate: 1.0,
 });
 
-process.on('uncaughtException', (error) => {
+process.on('uncaughtException', async (error) => {
   console.error('[Uncaught Exception]', error);
   Sentry.captureException(error);
+  // flush sentry
+  await Sentry.close(2000);
   process.exit(1);
 });
 

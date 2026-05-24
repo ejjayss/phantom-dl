@@ -50,6 +50,7 @@ export default tseslint.config(
       'sonarjs/single-character-alternation': 'off',
       'sonarjs/pseudo-random': 'off',
       'sonarjs/content-length': 'off',
+      'sonarjs/void-use': 'off',
       'sonarjs/unused-import': 'error',
       'no-unused-vars': 'off',
       '@typescript-eslint/no-unused-vars': [
@@ -61,6 +62,7 @@ export default tseslint.config(
         },
       ],
       'require-await': 'error',
+      'prefer-template': 'error',
       '@typescript-eslint/no-inferrable-types': 'error',
       '@typescript-eslint/prefer-optional-chain': 'off',
       '@typescript-eslint/no-explicit-any': 'error',
@@ -80,7 +82,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['tests/**/*.ts', 'tests/**/*.js', 'src/temp/**/*.ts', 'src/instrument.ts', 'scripts/**/*.ts'],
+    files: ['tests/**/*.ts', 'tests/**/*.js', 'src/temp/**/*.ts', 'src/instrument.ts', 'scripts/**/*.ts', '../scripts/**/*.js'],
     rules: {
       'sonarjs/no-hardcoded-ip': 'off',
       'sonarjs/no-clear-text-protocols': 'off',
@@ -92,7 +94,6 @@ export default tseslint.config(
       'sonarjs/x-powered-by': 'off',
       'sonarjs/no-all-duplicated-branches': 'off',
       'sonarjs/unused-import': 'off',
-      'require-await': 'off',
       // enforce nexstream standard
       'nexstream/nexstream-comments': 'error',
       '@typescript-eslint/no-explicit-any': 'error',
