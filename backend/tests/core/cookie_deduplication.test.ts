@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { spawn } from 'node:child_process';
-import { PassThrough } from 'node:stream';
 import path from 'node:path';
 import os from 'node:os';
 import { streamDownload } from '../../src/services/ytdlp/streamer.js';
@@ -39,9 +38,7 @@ vi.mock('../../src/services/ytdlp/info.js', () => ({
 
 vi.mock('../../src/utils/network/proxy.util.js', () => ({
   getQuantumStream: vi.fn(() => {
-    const stream = new PassThrough();
-    process.nextTick(() => stream.emit('error', new Error('mock fail')));
-    return stream;
+    throw new Error('mock: direct fetch unavailable');
   }),
 }));
 
