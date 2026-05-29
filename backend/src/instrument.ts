@@ -5,18 +5,15 @@ Sentry.init({
   dsn: process.env.SENTRY_DSN,
   integrations: [nodeProfilingIntegration()],
   // tracing
-  tracesSampleRate: 1.0, // capture all
-
-  // profiling rate
+  tracesSampleRate: 1.0,
   profilesSampleRate: 1.0,
 });
 
 process.on('uncaughtException', async (error) => {
   console.error('[Uncaught Exception]', error);
   Sentry.captureException(error);
-  // flush sentry
   await Sentry.close(2000);
-  process.exit(1);
+  throw error;
 });
 
 process.on('unhandledRejection', (reason) => {
