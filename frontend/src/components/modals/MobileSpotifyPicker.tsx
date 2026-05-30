@@ -3,7 +3,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Play, Pause, Music, SquarePen, Music2 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import ModalHeader from './ModalHeader';
-import { QualitySelectionShared, EditModeUIShared } from './SharedComponents';
+import {
+  QualitySelectionShared,
+  EditModeUIShared,
+  tagOriginalMaster,
+} from './SharedComponents';
 
 interface SpotifyOption {
   formatId: string;
@@ -51,7 +55,9 @@ const getSpotifyOptions = (videoData: SpotifyVideoData | null) => {
   if (!videoData) return [];
 
   const rawOptions = videoData?.audioFormats;
-  const currentOptions = Array.isArray(rawOptions) ? [...rawOptions] : [];
+  const currentOptions = tagOriginalMaster(
+    Array.isArray(rawOptions) ? [...rawOptions] : []
+  );
 
   const hasMp3 = currentOptions.some(
     (option) => option?.ext === 'mp3' || option?.extension === 'mp3'
@@ -65,14 +71,13 @@ const getSpotifyOptions = (videoData: SpotifyVideoData | null) => {
 
     const mp3Option: SpotifyOption = {
       formatId: 'mp3_synthetic',
-      quality: 'High Quality',
+      quality: '192kbps',
       filesize: calculatedSize,
       extension: 'mp3',
       ext: 'mp3',
-      fps: 'FAST',
       note: 'Universal Compatibility',
     };
-    return [mp3Option, ...currentOptions];
+    return [...currentOptions, mp3Option];
   }
   return currentOptions;
 };
@@ -174,6 +179,7 @@ const VinylPlayer = ({
   editedArtist: string;
   audioProgress: number;
 }) => (
+  // skipcq: JS-0415
   <div className="relative w-full bg-[#0a0a0f] p-6 sm:p-8 overflow-hidden rounded-t-3xl">
     <VinylDecorations />
     <div className="relative z-10 flex items-center gap-5 sm:gap-8">
@@ -258,6 +264,7 @@ const ViewModeUI = ({
   selectedQualityId: string;
   isPartial?: boolean;
 }) => (
+  // skipcq: JS-0415
   <motion.div
     key="view-mode"
     initial={{ opacity: 0, x: -20 }}
@@ -499,7 +506,8 @@ const MobileSpotifyPicker = ({
     if (options.length > 0) {
       const currentStillValid = options.some(
         (option) =>
-          option.formatId && String(option.formatId) === String(selectedQualityId)
+          option.formatId &&
+          String(option.formatId) === String(selectedQualityId)
       );
 
       const isActuallyUndefined =
