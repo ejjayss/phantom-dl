@@ -22,7 +22,8 @@ once that's done:
 ```bash
 npm run api      # backend (dev)
 npm run ui       # frontend (dev)
-npm run check    # typecheck + lint - please run this before pushing
+npm run check    # typecheck + lint on changed files - fast, run often
+npm run check:all # the same across the whole repo - run before opening a PR
 ```
 
 ## Running the tests
@@ -33,6 +34,10 @@ the backend suite is heavy for phones - on termux, vitest gets OOM-killed; signa
 - **on Termux:** `npm run test:ci` pushes a throwaway branch, runs the full suite on CircleCI, and pulls the results back (needs `CIRCLECI_TOKEN`).
 
 frontend tests: `cd frontend && npm test`. if you're fixing a bug or adding a feature, a test that covers it really helps - ideally one that fails first, then passes. mocking the external calls (YouTube/Spotify/Redis) keeps tests fast and offline.
+
+## Continuous integration
+
+CI runs on CircleCI - see [`.circleci/config.yml`](.circleci/config.yml). every push triggers typecheck, lint, tests, and a security scan; nothing to configure locally beyond `npm run check`.
 
 ## A few small conventions
 
@@ -45,6 +50,7 @@ nothing strict - these just keep things consistent, and a couple are enforced by
 
 ## Commits and PRs
 
+- a pre-commit hook (husky + lint-staged, set up by `npm install` at the repo root) auto-lints your staged files on `git commit` - fix what it flags, or use `git commit --no-verify` to bypass in a pinch.
 - lowercase, no hype, with a prefix: `feat:`, `fix:`, `refactor:`, `chore:`, `docs:`, `style:`, `ci:`.
 - please open a PR rather than pushing to `main` - a short note on what changed and how you tested it is plenty.
 - just don't commit secrets (`.env` and cookie files are already gitignored).
