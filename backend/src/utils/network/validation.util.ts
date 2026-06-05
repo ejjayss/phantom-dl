@@ -8,6 +8,8 @@ const SUPPORTED_DOMAINS: string[] = [
   'facebook.com',
   'fb.watch',
   'instagram.com',
+  'threads.net',
+  'threads.com',
   'tiktok.com',
   'twitter.com',
   'x.com',
@@ -56,6 +58,7 @@ const PROXY_ALLOWED_DOMAINS: string[] = [
   'soundcharts.com',
   'i.scdn.co',
   'fbcdn.net',
+  'cdninstagram.com',
   'facebook.com',
   'fb.watch',
   'instagram.com',
@@ -73,4 +76,19 @@ export function isValidProxyUrl(url: string | null | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+export function decodeUrlIfNeeded(url: string): string {
+  if (url?.includes('%')) {
+    try {
+      const decoded = decodeURIComponent(url);
+      if (decoded.startsWith('http')) return decoded;
+    } catch (error: unknown) {
+      console.debug(
+        '[VideoController] URL decode error:',
+        (error as Error).message
+      );
+    }
+  }
+  return url;
 }
