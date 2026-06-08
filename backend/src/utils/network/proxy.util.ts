@@ -123,6 +123,16 @@ export function getProxyHeaders(
   return headers;
 }
 
+// client seeked or closed mid-stream
+export function isBenignDisconnect(error: Error): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return (
+    error.name === 'AbortError' ||
+    code === 'ERR_STREAM_PREMATURE_CLOSE' ||
+    error.message === 'Premature close'
+  );
+}
+
 export async function pipeWebStream(
   url: string,
   localResponse: Response,
@@ -236,7 +246,7 @@ export async function pipeWebStream(
     return true;
   } catch (err: unknown) {
     const error = err instanceof Error ? err : new Error(String(err));
-    if (error.name === 'AbortError') {
+    if (isBenignDisconnect(error)) {
       console.warn(
         '[Quantum-Undici] Client disconnected; media stream aborted gracefully.'
       );
@@ -253,6 +263,12 @@ export function getQuantumStream(
   customHeaders: Record<string, string> = {}
 ): PassThrough {
   const stream = new PassThrough();
+  // guard error emit on orphan stream
+  const failStream = (err: Error) => {
+    if (stream.destroyed) return;
+    if (stream.listenerCount('error') > 0) stream.emit('error', err);
+    else stream.destroy();
+  };
   const urlObj = new URL(url);
 
   resolveAndValidateHost(urlObj.hostname)
@@ -273,7 +289,7 @@ export function getQuantumStream(
         },
         ({ statusCode }) => {
           if (statusCode >= 400) {
-            stream.emit('error', new Error(`HTTP ${statusCode}`));
+            failStream(new Error(`HTTP ${statusCode}`));
           }
           return stream;
         },
@@ -282,14 +298,14 @@ export function getQuantumStream(
             if (err.message !== 'Premature close') {
               console.error('[Quantum-Undici] Helper Error:', err.message);
             }
-            stream.emit('error', err);
+            failStream(err);
           }
         }
       );
     })
     .catch((err) => {
       console.error('[Quantum-Undici] SSRF/DNS Block:', err.message);
-      stream.destroy(err);
+      failStream(err);
     });
 
   return stream;
