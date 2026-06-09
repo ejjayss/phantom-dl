@@ -192,6 +192,8 @@ const MainContent = () => {
   const loading = useRemixStore((state) => state.loading);
   const error = useRemixStore((state) => state.error);
   const status = useRemixStore((state) => state.status);
+  const emePhase = useRemixStore((state) => state.emePhase);
+  const emeProgress = useRemixStore((state) => state.emeProgress);
   const videoData = useRemixStore((state) => state.videoData);
   const isPickerOpen = useRemixStore((state) => state.isPickerOpen);
   const setIsPickerOpen = useRemixStore((state) => state.setIsPickerOpen);
@@ -378,6 +380,8 @@ const MainContent = () => {
           loading={loading}
           progress={progress}
           status={status}
+          emePhase={emePhase}
+          emeProgress={emeProgress}
           subStatus={subStatus}
           videoTitle={videoTitle}
           selectedFormat={selectedFormat}
@@ -394,6 +398,8 @@ const MainContent = () => {
           selectedFormat={selectedFormat}
           error={error}
           isPickerOpen={isPickerOpen}
+          emePhase={emePhase}
+          emeProgress={emeProgress}
         />
       </div>
       <FloatingMenu />
