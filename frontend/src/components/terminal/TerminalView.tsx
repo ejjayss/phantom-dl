@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Terminal, Activity, Monitor } from 'lucide-react';
 import { createPortal } from 'react-dom';
@@ -191,6 +191,37 @@ const TerminalWindow = ({
   </motion.div>
 );
 
+const useRevealQueue = (total: number, intervalMs: number): number => {
+  const [revealed, setRevealed] = useState(0);
+  useEffect(() => {
+    if (revealed > total) {
+      setRevealed(total);
+      return undefined;
+    }
+    if (revealed >= total) return undefined;
+    const timer = setTimeout(
+      () => setRevealed((prev) => Math.min(prev + 1, total)),
+      intervalMs
+    );
+    return () => clearTimeout(timer);
+  }, [revealed, total, intervalMs]);
+  return revealed;
+};
+
+const LogStream = ({ displayLogs }: { displayLogs: LogData[] }) => {
+  const revealed = useRevealQueue(displayLogs.length, 220);
+  return (
+    <div className="flex flex-col gap-4">
+      {displayLogs.slice(0, revealed).map((log) => (
+        <LogLine
+          key={log.id || `${log.timestamp}-${log.text}`}
+          log={log}
+        />
+      ))}
+    </div>
+  );
+};
+
 const LogDisplay = ({
   showSuccess,
   displayLogs,
@@ -232,15 +263,7 @@ const LogDisplay = ({
         />
       </motion.div>
     ) : (
-      <div className="flex flex-col gap-4">
-        {displayLogs.map((log, index) => (
-          <LogLine
-            key={log.id || `${log.timestamp}-${log.text}`}
-            log={log}
-            index={index}
-          />
-        ))}
-      </div>
+      <LogStream displayLogs={displayLogs} />
     )}
     {!showSuccess && displayLogs.length === 0 && (
       <div className="text-[11px] text-cyan-500/10 animate-pulse tracking-widest font-black uppercase">
