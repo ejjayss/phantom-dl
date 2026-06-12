@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 'use strict';
 
 /**
@@ -12,13 +11,13 @@ const http = require('node:http');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { Readable } = require('node:stream');
 
 const SECRET = process.env.YTDLP_REMOTE_SECRET || '';
 const PORT = Number(process.env.YTDLP_SERVICE_PORT) || 5055;
 const COOKIES = process.env.YTDLP_COOKIES_FILE || '';
 const YTDLP = process.env.YTDLP_BIN || 'yt-dlp';
 const MEDIA_CHUNK = 8 * 1024 * 1024;
+const MAX_MEDIA_RETRIES = 5;
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 
@@ -65,6 +64,19 @@ function isGooglevideo(rawUrl) {
   }
 }
 
+function parseRange(rangeHeader) {
+  let start = 0;
+  let end = Infinity;
+  if (rangeHeader) {
+    const m = /bytes=(\d+)-(\d*)/u.exec(rangeHeader);
+    if (m) {
+      start = Number(m[1]);
+      end = m[2] ? Number(m[2]) : Infinity;
+    }
+  }
+  return { start, end };
+}
+
 // bypasses per-connection speed limits
 async function handleMedia(parsed, req, res) {
   const rawUrl = parsed.searchParams.get('u') || '';
@@ -82,23 +94,24 @@ async function handleMedia(parsed, req, res) {
     return;
   }
 
+  const { start, end } = parseRange(req.headers.range);
+
+  try {
+    await relayChunks(rawUrl, start, end, req, res);
+    if (!res.writableEnded) res.end();
+  } catch {
+    if (!res.headersSent) res.writeHead(502);
+    if (!res.writableEnded) res.end();
+  }
+}
+
+async function relayChunks(rawUrl, start, end, req, res) {
   const upstreamHeaders = {
     'user-agent': UA,
     accept: '*/*',
     referer: 'https://www.youtube.com/',
     origin: 'https://www.youtube.com',
   };
-
-  let start = 0;
-  let end = Infinity;
-  const clientRange = req.headers.range;
-  if (clientRange) {
-    const m = /bytes=(\d+)-(\d*)/u.exec(clientRange);
-    if (m) {
-      start = Number(m[1]);
-      end = m[2] ? Number(m[2]) : Infinity;
-    }
-  }
 
   let aborted = false;
   req.on('close', () => {
@@ -107,61 +120,83 @@ async function handleMedia(parsed, req, res) {
 
   let total = null;
   let pos = start;
-  try {
-    while (total === null || pos <= end) {
-      if (aborted) break;
-      const sliceEnd =
-        end === Infinity
-          ? pos + MEDIA_CHUNK - 1
-          : Math.min(pos + MEDIA_CHUNK - 1, end);
-      const upstream = await fetch(rawUrl, {
-        headers: { ...upstreamHeaders, range: `bytes=${pos}-${sliceEnd}` },
-      });
-      if (upstream.status !== 200 && upstream.status !== 206) {
-        if (!res.headersSent)
-          res.writeHead(upstream.status === 403 ? 403 : 502);
-        res.end();
-        return;
-      }
-      if (total === null) {
-        const cr = upstream.headers.get('content-range');
-        const match = cr ? /\/(\d+)\s*$/u.exec(cr) : null;
-        total = match
-          ? Number(match[1])
-          : Number(upstream.headers.get('content-length')) || 0;
-        if (total > 0 && (end === Infinity || end >= total)) end = total - 1;
-        const status = clientRange && total > 0 ? 206 : 200;
-        const headers = {
-          'Content-Type':
-            upstream.headers.get('content-type') || 'application/octet-stream',
-          'Accept-Ranges': 'bytes',
-          'Access-Control-Allow-Origin': '*',
-          'Cross-Origin-Resource-Policy': 'cross-origin',
-        };
-        if (total > 0) {
-          headers['Content-Length'] = String(end - start + 1);
-          if (clientRange) {
-            headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
-          }
-        }
-        res.writeHead(status, headers);
-        console.log(`[media] relaying ${total || '?'} bytes`);
-      }
-      if (upstream.body) {
-        const nodeStream = Readable.fromWeb(upstream.body);
-        await new Promise((resolve, reject) => {
-          nodeStream.on('error', reject);
-          nodeStream.on('end', resolve);
-          nodeStream.pipe(res, { end: false });
+  let currentEnd = end;
+
+  while (total === null || pos <= currentEnd) {
+    if (aborted) break;
+    const sliceEnd =
+      currentEnd === Infinity
+        ? pos + MEDIA_CHUNK - 1
+        : Math.min(pos + MEDIA_CHUNK - 1, currentEnd);
+
+    // buffer each slice for clean retry
+    let chunkBuf = null;
+    let chunkHeaders = null;
+    for (let attempt = 0; ; attempt += 1) {
+      if (aborted) return;
+      try {
+        const upstream = await fetch(rawUrl, {
+          headers: { ...upstreamHeaders, range: `bytes=${pos}-${sliceEnd}` },
         });
+        if (upstream.status === 403) {
+          if (!res.headersSent) res.writeHead(403);
+          res.end();
+          return;
+        }
+        if (upstream.status !== 200 && upstream.status !== 206) {
+          throw new Error(`upstream status ${upstream.status}`);
+        }
+        chunkHeaders = upstream.headers;
+        chunkBuf = Buffer.from(await upstream.arrayBuffer());
+        break;
+      } catch (err) {
+        if (aborted) return;
+        if (attempt >= MAX_MEDIA_RETRIES) {
+          if (!res.headersSent) res.writeHead(502);
+          if (!res.writableEnded) res.end();
+          return;
+        }
+        console.warn(
+          `[media] transient drop, retry ${attempt + 1}/${MAX_MEDIA_RETRIES}`
+        );
+        await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
       }
-      if (total <= 0) break;
-      pos = sliceEnd + 1;
     }
-    if (!res.writableEnded) res.end();
-  } catch {
-    if (!res.headersSent) res.writeHead(502);
-    if (!res.writableEnded) res.end();
+
+    if (total === null) {
+      const cr = chunkHeaders.get('content-range');
+      const match = cr ? /\/(\d+)\s*$/u.exec(cr) : null;
+      total = match
+        ? Number(match[1])
+        : Number(chunkHeaders.get('content-length')) || 0;
+      if (total > 0 && (currentEnd === Infinity || currentEnd >= total))
+        currentEnd = total - 1;
+
+      const status = req.headers.range && total > 0 ? 206 : 200;
+      const headers = {
+        'Content-Type':
+          chunkHeaders.get('content-type') || 'application/octet-stream',
+        'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+      };
+      if (total > 0) {
+        headers['Content-Length'] = String(currentEnd - start + 1);
+        if (req.headers.range) {
+          headers['Content-Range'] = `bytes ${start}-${currentEnd}/${total}`;
+        }
+      }
+      res.writeHead(status, headers);
+      console.log(`[media] relaying ${total || '?'} bytes`);
+    }
+
+    if (chunkBuf && chunkBuf.length && !aborted) {
+      if (!res.write(chunkBuf)) {
+        await new Promise((resolve) => res.once('drain', resolve));
+      }
+    }
+    if (total <= 0) break;
+    pos = sliceEnd + 1;
   }
 }
 
@@ -177,7 +212,7 @@ function handleYtdlp(req, res) {
     if (body.length > 200000) req.destroy();
   });
   req.on('end', () => {
-    let args;
+    let args = null;
     try {
       args = JSON.parse(body).args;
     } catch {
