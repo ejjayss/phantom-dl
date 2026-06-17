@@ -49,6 +49,7 @@ export function normalizeVideoInfo(
     id: parsedData.id || url,
     title: parsedData.title || 'Facebook Video',
     uploader: parsedData.uploader || 'Facebook User',
+    thumbnail: parsedData.thumbnail || undefined,
     webpageUrl: url,
     formats,
     extractorKey: 'facebook',
