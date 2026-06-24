@@ -13,7 +13,7 @@ import Animated, {
   useAnimatedStyle,
   withTiming,
 } from 'react-native-reanimated';
-import { ChevronRight, Check, Zap } from 'lucide-react-native';
+import { ChevronRight, Check } from 'lucide-react-native';
 import { tapSelection, setHapticsEnabled } from '../lib/haptics';
 import { cacheSize, clearCache, formatBytes } from '../lib/diskcache';
 import tw from '../lib/tw';
@@ -24,6 +24,7 @@ import {
   PasteIcon,
   NotificationIcon,
   HapticsIcon,
+  BatteryIcon,
   ClearCacheIcon,
   PrivacyIcon,
   GitIcon,
@@ -42,8 +43,11 @@ import {
   formatName,
   type FilenameFormat,
 } from '../lib/settings';
-import { ensureNotificationPermission } from '../lib/notify';
-import { isBatteryRestricted, openBatterySettings } from '../lib/fgservice';
+import { enableNotifications } from '../lib/notify';
+import {
+  isBatteryRestricted,
+  requestIgnoreBatteryOptimization,
+} from '../lib/fgservice';
 
 const CYAN = '#22d3ee';
 
@@ -59,10 +63,6 @@ const FORMAT_LABELS: Record<FilenameFormat, string> = {
 };
 
 type IconType = ComponentType<{ size?: number; color?: string }>;
-
-const PowerIcon: IconType = ({ size, color }) => (
-  <Zap size={size} color={color} />
-);
 
 function Toggle({ value }: { value: boolean }) {
   const knobStyle = useAnimatedStyle(() => ({
@@ -172,31 +172,61 @@ function ToggleRow(props: {
   );
 }
 
+function ValueLabel({
+  value,
+  tone,
+}: {
+  value: string;
+  tone?: 'good' | 'warn';
+}) {
+  if (!tone) {
+    return (
+      <Text
+        numberOfLines={1}
+        style={tw`mr-2 max-w-[150px] font-sans-medium text-[13px] text-slate-400`}
+      >
+        {value}
+      </Text>
+    );
+  }
+  return (
+    <View
+      style={[
+        tw`mr-2 rounded-full px-2.5 py-1`,
+        tone === 'good' ? tw`bg-green-500/15` : tw`bg-amber-500/15`,
+      ]}
+    >
+      <Text
+        style={[
+          tw`font-sans-semibold text-[12px]`,
+          tone === 'good' ? tw`text-green-400` : tw`text-amber-400`,
+        ]}
+      >
+        {value}
+      </Text>
+    </View>
+  );
+}
+
 function LinkRow(props: {
   Icon: IconType;
   label: string;
   hint?: string;
   value?: string;
+  tone?: 'good' | 'warn';
   last?: boolean;
   onPress?: () => void;
   tile?: boolean;
   iconSize?: number;
 }) {
-  const { value, onPress, ...rest } = props;
+  const { value, onPress, tone, ...rest } = props;
   return (
     <Pressable
       onPress={onPress}
       android_ripple={{ color: 'rgba(255,255,255,0.03)' }}
     >
       <RowShell {...rest}>
-        {value ? (
-          <Text
-            numberOfLines={1}
-            style={tw`mr-2 max-w-[150px] font-sans-medium text-[13px] text-slate-400`}
-          >
-            {value}
-          </Text>
-        ) : null}
+        {value ? <ValueLabel value={value} tone={tone} /> : null}
         <ChevronRight size={18} color="#475569" />
       </RowShell>
     </Pressable>
@@ -267,10 +297,7 @@ function SettingsScreen({ visible }: { visible: boolean }) {
       setNotify(false);
       return;
     }
-    ensureNotificationPermission().then((granted) => {
-      setNotifs(granted);
-      setNotify(granted);
-    });
+    enableNotifications().then(setNotifs);
   };
 
   const toggleHaptics = (v: boolean) => {
@@ -288,7 +315,7 @@ function SettingsScreen({ visible }: { visible: boolean }) {
 
   const openBattery = () => {
     tapSelection();
-    openBatterySettings().catch(() => undefined);
+    requestIgnoreBatteryOptimization().catch(() => undefined);
   };
 
   const openSourceCode = () => {
@@ -324,15 +351,15 @@ function SettingsScreen({ visible }: { visible: boolean }) {
               hint={dir ? fullPath(dir) : 'Tap to choose a folder'}
               onPress={pickDir}
               tile={false}
-              iconSize={32}
+              iconSize={26}
             />
             <LinkRow
               Icon={FileIcon}
-              iconSize={32}
               label="Filename format"
               hint={`${formatName(format, 'Best video', 'MrBeast', 'youtube')}.mp4`}
               onPress={() => setPickerOpen(true)}
               tile={false}
+              iconSize={26}
             />
             <ToggleRow
               Icon={PasteIcon}
@@ -342,6 +369,7 @@ function SettingsScreen({ visible }: { visible: boolean }) {
               onValueChange={toggleAutopaste}
               last
               tile={false}
+              iconSize={26}
             />
           </Card>
 
@@ -349,12 +377,12 @@ function SettingsScreen({ visible }: { visible: boolean }) {
           <Card>
             <ToggleRow
               Icon={NotificationIcon}
-              iconSize={26}
               label="Notifications"
               hint="Alert when download finishes"
               value={notifs}
               onValueChange={toggleNotify}
               tile={false}
+              iconSize={26}
             />
             <ToggleRow
               Icon={HapticsIcon}
@@ -363,20 +391,20 @@ function SettingsScreen({ visible }: { visible: boolean }) {
               value={hapticsOn}
               onValueChange={toggleHaptics}
               tile={false}
-              iconSize={30}
+              iconSize={27}
             />
             <LinkRow
-              Icon={PowerIcon}
-              label="Background downloads"
+              Icon={BatteryIcon}
+              label="Battery optimization"
               hint={
                 batteryRestricted === false
                   ? 'Allowed to run without limits'
                   : 'Stop Android pausing long downloads'
               }
-              value={batteryRestricted === false ? 'On' : 'Fix'}
+              value={batteryRestricted === false ? 'Off' : 'Fix'}
+              tone={batteryRestricted === false ? 'good' : 'warn'}
               onPress={openBattery}
               tile={false}
-              iconSize={26}
             />
             <LinkRow
               Icon={ClearCacheIcon}
@@ -384,8 +412,8 @@ function SettingsScreen({ visible }: { visible: boolean }) {
               value={cacheBytes > 0 ? formatBytes(cacheBytes) : 'Empty'}
               onPress={clearAppCache}
               tile={false}
-              iconSize={34}
               last
+              iconSize={26}
             />
           </Card>
 
@@ -396,7 +424,7 @@ function SettingsScreen({ visible }: { visible: boolean }) {
               label="Privacy"
               hint="Everything runs on your device"
               tile={false}
-              iconSize={38}
+              iconSize={26}
             />
             <LinkRow
               Icon={GitIcon}
@@ -404,15 +432,15 @@ function SettingsScreen({ visible }: { visible: boolean }) {
               value="GitHub"
               onPress={openSourceCode}
               tile={false}
-              iconSize={28}
+              iconSize={26}
             />
             <LinkRow
               Icon={VersionIcon}
               label="Version"
               value="1.0.0"
               tile={false}
-              iconSize={26}
               last
+              iconSize={24}
             />
           </Card>
         </View>
