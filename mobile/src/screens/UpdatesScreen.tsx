@@ -38,10 +38,12 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import tw from '../lib/tw';
 import { tapSelection, tapSuccess } from '../lib/haptics';
-import BottomSheet from '../components/BottomSheet';
-import UpdateDetailSheet from '../components/UpdateDetailSheet';
-import DotPattern, { useDotTouch } from '../components/DotPattern';
-import ShootingStars from '../components/ShootingStars';
+import BottomSheet from '../components/sheets/BottomSheet';
+import UpdateDetailSheet from '../components/sheets/UpdateDetailSheet';
+import DotPattern, { useDotTouch } from '../components/backgrounds/DotPattern';
+import ShootingStars from '../components/backgrounds/ShootingStars';
+import { GoogleIcon } from '../components/icons';
+import Avatar from '../components/Avatar';
 import {
   isSupabaseConfigured,
   listUpdates,
@@ -49,17 +51,22 @@ import {
   getExistingUserId,
   fetchUsername,
   setUsername,
+  getAccount,
+  getMyAvatarUrl,
+  syncProfileAvatar,
   toggleReaction,
   summarizeReactions,
   planReactionToggle,
   validateUsername,
+  suggestUsernameFrom,
   relativeTime,
+  messageOf,
   type Update,
   type UpdateCategory,
   type ReactionRow,
   type ReactionTally,
-} from '../lib/updates';
-import { signInWithGoogle } from '../lib/googleAuth';
+} from '../lib/social/updates';
+import { signInWithGoogle } from '../lib/social/googleAuth';
 
 type IconType = ComponentType<{
   size?: number;
@@ -80,46 +87,6 @@ const CATEGORY_META: Record<UpdateCategory, { label: string; color: string }> =
     optimization: { label: 'Boost', color: '#a78bfa' },
     fix: { label: 'Fix', color: '#34d399' },
   };
-
-const AVATAR_COLORS = [
-  '#22d3ee',
-  '#a78bfa',
-  '#34d399',
-  '#f472b6',
-  '#fbbf24',
-  '#60a5fa',
-  '#fb7185',
-  '#2dd4bf',
-];
-
-function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : 'Something went wrong';
-}
-
-function avatarColor(name: string): string {
-  let hash = 0;
-  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) % 100000;
-  return AVATAR_COLORS[hash % AVATAR_COLORS.length] ?? '#22d3ee';
-}
-
-function Avatar({ name, size }: { name: string; size: number }) {
-  const trimmed = name.trim();
-  const seed = trimmed.length > 0 ? trimmed : '?';
-  const initial = (seed.charAt(0) || '?').toUpperCase();
-  const color = avatarColor(seed);
-  return (
-    <View
-      style={[
-        tw`items-center justify-center rounded-full`,
-        { width: size, height: size, backgroundColor: `${color}26` },
-      ]}
-    >
-      <Text style={[tw`font-sans-bold`, { color, fontSize: size * 0.42 }]}>
-        {initial}
-      </Text>
-    </View>
-  );
-}
 
 function AuthorAvatar() {
   return (
@@ -468,29 +435,6 @@ function PostCard({
   );
 }
 
-function GoogleG({ size }: { size: number }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 48 48">
-      <Path
-        fill="#EA4335"
-        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-      />
-      <Path
-        fill="#4285F4"
-        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-      />
-      <Path
-        fill="#FBBC05"
-        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-      />
-      <Path
-        fill="#34A853"
-        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-      />
-    </Svg>
-  );
-}
-
 function UsernameSheet({
   open,
   onClose,
@@ -528,11 +472,14 @@ function UsernameSheet({
     try {
       const userId = await signInWithGoogle();
       if (!userId) return;
+      void syncProfileAvatar();
       const existing = await fetchUsername(userId);
       if (existing) {
         finish(existing, userId);
         return;
       }
+      const acc = await getAccount();
+      setValue(suggestUsernameFrom(acc?.name ?? null));
       setNeedsName(true);
     } catch (err) {
       setError(messageOf(err));
@@ -630,7 +577,7 @@ function UsernameSheet({
               busy ? tw`opacity-60` : null,
             ]}
           >
-            <GoogleG size={18} />
+            <GoogleIcon size={18} />
             <Text
               style={tw`ml-3 font-sans-semibold text-[15px] text-[#1f1f1f]`}
             >
@@ -718,6 +665,7 @@ type FeedData = {
   reactions: ReactionRow[];
   userId: string | null;
   username: string | null;
+  myAvatar: string | null;
 };
 
 function UpdatesScreen({ visible }: { visible: boolean }) {
@@ -751,8 +699,18 @@ function UpdatesScreen({ visible }: { visible: boolean }) {
         listReactions(list.map((item) => item.id)),
         getExistingUserId(),
       ]);
-      const username = existingId ? await fetchUsername(existingId) : null;
-      return { updates: list, reactions, userId: existingId, username };
+      const [username, myAvatar] = await Promise.all([
+        existingId ? fetchUsername(existingId) : Promise.resolve(null),
+        getMyAvatarUrl(),
+      ]);
+      void syncProfileAvatar();
+      return {
+        updates: list,
+        reactions,
+        userId: existingId,
+        username,
+        myAvatar,
+      };
     },
   });
 
@@ -760,6 +718,7 @@ function UpdatesScreen({ visible }: { visible: boolean }) {
   const reactionRows = feedQuery.data?.reactions ?? [];
   const userId = feedQuery.data?.userId ?? null;
   const myName = feedQuery.data?.username ?? null;
+  const myAvatar = feedQuery.data?.myAvatar ?? null;
 
   const ensureUsername = (): Promise<boolean> => {
     if (myName) return Promise.resolve(true);
@@ -906,6 +865,7 @@ function UpdatesScreen({ visible }: { visible: boolean }) {
             {renderBody()}
           </View>
         </ScrollView>
+        {/* eslint-disable-next-line nexstream/no-inline-svg -- decorative header curve, dynamic path, not an icon */}
         <Svg
           pointerEvents="none"
           width={screenW}
@@ -937,6 +897,7 @@ function UpdatesScreen({ visible }: { visible: boolean }) {
         authorPic={PROFILE_PIC}
         ringColors={RING_COLORS}
         myName={myName}
+        myAvatar={myAvatar}
         ensureUsername={ensureUsername}
         startComments={detailComments}
         onReact={(emoji) => {

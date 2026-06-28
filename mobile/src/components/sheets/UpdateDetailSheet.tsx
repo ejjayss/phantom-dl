@@ -29,15 +29,15 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { Heart, MessageCircle, Send, X } from 'lucide-react-native';
-import tw from '../lib/tw';
-import { tapSelection, tapImpact } from '../lib/haptics';
+import tw from '../../lib/tw';
+import { tapSelection, tapImpact } from '../../lib/haptics';
 import {
   relativeTime,
   type Update,
   type UpdateCategory,
   type ReactionTally,
-} from '../lib/updates';
-import CommentsPanel from './CommentsPanel';
+} from '../../lib/social/updates';
+import CommentsPanel from '../CommentsPanel';
 
 type GradientColors = readonly [string, string, ...string[]];
 
@@ -157,6 +157,7 @@ export default function UpdateDetailSheet({
   authorPic,
   ringColors,
   myName,
+  myAvatar,
   ensureUsername,
   startComments,
   onReact,
@@ -168,6 +169,7 @@ export default function UpdateDetailSheet({
   authorPic: string;
   ringColors: GradientColors;
   myName: string | null;
+  myAvatar: string | null;
   ensureUsername: () => Promise<boolean>;
   startComments: boolean;
   onReact: (emoji: string) => void;
@@ -716,6 +718,7 @@ export default function UpdateDetailSheet({
                   updateId={snap.update.id}
                   visible={commentsOpen}
                   myName={myName}
+                  myAvatar={myAvatar}
                   ensureUsername={ensureUsername}
                   onBack={closeComments}
                   dragGesture={commentsPan}
