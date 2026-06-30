@@ -10,24 +10,56 @@ import {
   Linking,
   AppState,
   BackHandler,
+  useWindowDimensions,
 } from 'react-native';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
+  useAnimatedScrollHandler,
+  useAnimatedRef,
+  useDerivedValue,
+  interpolate,
+  Extrapolation,
+  scrollTo,
   withTiming,
   withRepeat,
   runOnJS,
+  Easing,
 } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
-import { ChevronRight, ChevronLeft, Check, Lock } from 'lucide-react-native';
+import {
+  ChevronRight,
+  ChevronLeft,
+  Check,
+  Lock,
+  Pencil,
+} from 'lucide-react-native';
 import { tapSelection, tapSuccess, setHapticsEnabled } from '../lib/haptics';
 import { cacheSize, clearCache, formatBytes } from '../lib/diskcache';
 import tw from '../lib/tw';
 import BottomSheet from '../components/sheets/BottomSheet';
+import QrView from '../components/QrView';
+import { buildGotymeQr, buildGcashQr } from '../lib/qrph';
+import AvatarPicker from '../components/AvatarPicker';
 import Avatar from '../components/Avatar';
 import KeyboardAvoidingForm from '../components/KeyboardAvoidingForm';
+import SupportPage, { type SupportMethod } from '../components/SupportPage';
+import HeroLottieCard, { textOutline } from '../components/HeroLottieCard';
 import LottieView from 'lottie-react-native';
 import filenameAnim from '../../assets/filename.json';
+import gcashQr from '../../assets/support/gcash-qr.png';
+import supportBg from '../../assets/support/background.json';
+import gotymeQr from '../../assets/support/gotyme-qr.png';
+import gotyme50 from '../../assets/support/gotyme-50.webp';
+import gotyme100 from '../../assets/support/gotyme-100.webp';
+import gotyme250 from '../../assets/support/gotyme-250.webp';
+import gotyme500 from '../../assets/support/gotyme-500.webp';
+import gcash50 from '../../assets/support/gcash-50.webp';
+import gcash100 from '../../assets/support/gcash-100.webp';
+import gcash250 from '../../assets/support/gcash-250.webp';
+import gcash500 from '../../assets/support/gcash-500.webp';
+import githubBg from '../../assets/github/github-bg.json';
+import star from '../../assets/github/star.json';
 import {
   FolderIcon,
   FileIcon,
@@ -37,9 +69,9 @@ import {
   BatteryIcon,
   ClearCacheIcon,
   PrivacyIcon,
-  GitIcon,
   VersionIcon,
   GoogleIcon,
+  GithubIcon,
 } from '../components/icons';
 import {
   getFilenameFormat,
@@ -66,10 +98,12 @@ import {
   validateUsername,
   suggestUsernameFrom,
   syncProfileAvatar,
+  setPresetAvatar,
   messageOf,
   type Account,
 } from '../lib/social/updates';
 import { signInWithGoogle, signOutGoogle } from '../lib/social/googleAuth';
+import { AVATAR_CATEGORIES, presetMarker } from '../lib/avatars';
 
 const CYAN = '#22d3ee';
 const buttonGlow = {
@@ -78,6 +112,34 @@ const buttonGlow = {
   shadowRadius: 12,
   shadowOffset: { width: 0, height: 0 },
   elevation: 10,
+};
+
+const SUPPORT_METHODS: readonly SupportMethod[] = [
+  {
+    id: 'gcash',
+    label: 'GCash',
+    kind: 'qr',
+    source: gcashQr,
+    amountQrs: { 50: gcash50, 100: gcash100, 250: gcash250, 500: gcash500 },
+  },
+  {
+    id: 'gotyme',
+    label: 'GoTyme',
+    kind: 'qr',
+    source: gotymeQr,
+    amountQrs: { 50: gotyme50, 100: gotyme100, 250: gotyme250, 500: gotyme500 },
+  },
+  {
+    id: 'paypal',
+    label: 'PayPal',
+    kind: 'paypal',
+    url: 'https://www.paypal.me/christson021',
+  },
+];
+
+const QR_BUILDERS: Record<string, (amount: number) => string> = {
+  gcash: buildGcashQr,
+  gotyme: buildGotymeQr,
 };
 
 const FORMAT_ORDER: FilenameFormat[] = [
@@ -339,6 +401,7 @@ function AccountPage({
   error,
   onBack,
   onSignOut,
+  onEditAvatar,
 }: {
   account: Account | null;
   nameValue: string;
@@ -348,6 +411,7 @@ function AccountPage({
   error: string | null;
   onBack: () => void;
   onSignOut: () => void;
+  onEditAvatar: () => void;
 }) {
   const changed = nameValue.trim() !== (account?.username ?? '');
   const canSave = changed && validateUsername(nameValue).ok && !saving;
@@ -368,11 +432,18 @@ function AccountPage({
         </View>
 
         <View style={tw`mt-8 items-center`}>
-          <Avatar
-            name={account?.username ?? account?.name ?? 'G'}
-            uri={account?.avatarUrl}
-            size={112}
-          />
+          <Pressable onPress={onEditAvatar} hitSlop={8}>
+            <Avatar
+              name={account?.username ?? account?.name ?? 'G'}
+              uri={account?.avatarUrl}
+              size={112}
+            />
+            <View
+              style={tw`absolute bottom-0 right-0 h-9 w-9 items-center justify-center rounded-full border-[3px] border-background bg-primary`}
+            >
+              <Pencil size={15} color="#04101f" strokeWidth={2.5} />
+            </View>
+          </Pressable>
         </View>
 
         <View style={tw`mt-9 overflow-hidden rounded-3xl bg-white/5`}>
@@ -449,7 +520,13 @@ function AccountPage({
   );
 }
 
-function SettingsScreen({ visible }: { visible: boolean }) {
+function SettingsScreen({
+  visible,
+  onFullScreen,
+}: {
+  visible: boolean;
+  onFullScreen?: (open: boolean) => void;
+}) {
   const progress = useSharedValue(0);
   useEffect(() => {
     progress.value = withTiming(visible ? 1 : 0, { duration: 160 });
@@ -475,6 +552,18 @@ function SettingsScreen({ visible }: { visible: boolean }) {
   const [signOutOpen, setSignOutOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountMounted, setAccountMounted] = useState(false);
+  const [qr, setQr] = useState<{
+    source?: number;
+    value?: string;
+    label: string;
+    note?: string;
+  } | null>(null);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrMounted, setQrMounted] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  const [avatarMounted, setAvatarMounted] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [supportMounted, setSupportMounted] = useState(false);
 
   const accountProgress = useSharedValue(0);
   useEffect(() => {
@@ -493,8 +582,143 @@ function SettingsScreen({ visible }: { visible: boolean }) {
     transform: [{ translateX: (1 - accountProgress.value) * 36 }],
   }));
 
+  const avatarProgress = useSharedValue(0);
   useEffect(() => {
-    if (!visible || !accountOpen) return;
+    const opening = avatarOpen;
+    if (opening) setAvatarMounted(true);
+    avatarProgress.value = withTiming(
+      opening ? 1 : 0,
+      { duration: 220 },
+      (finished) => {
+        if (finished && !opening) runOnJS(setAvatarMounted)(false);
+      }
+    );
+  }, [avatarOpen, avatarProgress]);
+  const avatarStyle = useAnimatedStyle(() => ({
+    opacity: avatarProgress.value,
+    transform: [{ translateX: (1 - avatarProgress.value) * 36 }],
+  }));
+
+  const supportProgress = useSharedValue(0);
+  useEffect(() => {
+    const opening = supportOpen;
+    if (opening) setSupportMounted(true);
+    supportProgress.value = withTiming(
+      opening ? 1 : 0,
+      { duration: 220 },
+      (finished) => {
+        if (finished && !opening) runOnJS(setSupportMounted)(false);
+      }
+    );
+  }, [supportOpen, supportProgress]);
+  const supportStyle = useAnimatedStyle(() => ({
+    opacity: supportProgress.value,
+    transform: [{ translateX: (1 - supportProgress.value) * 36 }],
+  }));
+
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  // base card width on the content column (px-5, capped 600), not raw width - peek survives landscape/tablets
+  const carouselContentW = Math.min(windowWidth - 40, 600);
+  const carouselCardW = carouselContentW - 42; // leaves a ~30px next-card peek + 12px gap
+  const carouselSnap = carouselCardW + 12;
+  const carouselRef = useAnimatedRef<Animated.ScrollView>();
+  const carouselX = useSharedValue(0);
+  const carouselDir = useSharedValue(0);
+  const snapTo = useSharedValue(0);
+  const settling = useSharedValue(false);
+  const [activeCard, setActiveCard] = useState(0);
+  // no native momentum (decel 0) so the timed glide owns the settle - never the native yank;
+  // commit once on release by drag direction past a small threshold - short swipe switches, no bounce
+  const onCarouselScroll = useAnimatedScrollHandler({
+    onScroll: (e) => {
+      const x = e.contentOffset.x;
+      if (x > carouselX.value) carouselDir.value = 1;
+      else if (x < carouselX.value) carouselDir.value = -1;
+      carouselX.value = x;
+    },
+    onBeginDrag: () => {
+      settling.value = false;
+    },
+    onEndDrag: (e) => {
+      const x = e.contentOffset.x;
+      let target = 0;
+      if (carouselDir.value >= 0) {
+        target = x > carouselSnap * 0.12 ? carouselSnap : 0;
+      } else {
+        target = x < carouselSnap * 0.88 ? 0 : carouselSnap;
+      }
+      runOnJS(setActiveCard)(target > 0 ? 1 : 0);
+      snapTo.value = x;
+      settling.value = true;
+      snapTo.value = withTiming(
+        target,
+        { duration: 320, easing: Easing.out(Easing.cubic) },
+        (finished) => {
+          if (finished) settling.value = false;
+        }
+      );
+    },
+  });
+  useDerivedValue(() => {
+    if (settling.value) {
+      scrollTo(carouselRef, snapTo.value, 0, false);
+    }
+  });
+
+  const supportCardStyle = useAnimatedStyle(() => ({
+    transform: [
+      {
+        scale: interpolate(
+          carouselX.value,
+          [0, carouselSnap],
+          [1, 0.94],
+          Extrapolation.CLAMP
+        ),
+      },
+    ],
+    opacity: interpolate(
+      carouselX.value,
+      [0, carouselSnap],
+      [1, 0.8],
+      Extrapolation.CLAMP
+    ),
+  }));
+  const githubCardStyle = useAnimatedStyle(() => ({
+    transform: [
+      {
+        scale: interpolate(
+          carouselX.value,
+          [0, carouselSnap],
+          [0.94, 1],
+          Extrapolation.CLAMP
+        ),
+      },
+    ],
+    opacity: interpolate(
+      carouselX.value,
+      [0, carouselSnap],
+      [0.8, 1],
+      Extrapolation.CLAMP
+    ),
+  }));
+  const qrProgress = useSharedValue(0);
+  useEffect(() => {
+    const opening = qrOpen;
+    if (opening) setQrMounted(true);
+    qrProgress.value = withTiming(
+      opening ? 1 : 0,
+      { duration: 260, easing: Easing.out(Easing.cubic) },
+      (finished) => {
+        if (finished && !opening) runOnJS(setQrMounted)(false);
+      }
+    );
+  }, [qrOpen, qrProgress]);
+  const qrStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: (1 - qrProgress.value) * windowHeight }],
+  }));
+
+  useEffect(() => {
+    if (!visible || !accountOpen) return undefined;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       tapSelection();
       setAccountOpen(false);
@@ -502,6 +726,40 @@ function SettingsScreen({ visible }: { visible: boolean }) {
     });
     return () => sub.remove();
   }, [visible, accountOpen]);
+
+  useEffect(() => {
+    if (!visible || !avatarOpen) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      tapSelection();
+      setAvatarOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, avatarOpen]);
+
+  useEffect(() => {
+    if (!visible || !supportOpen) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      tapSelection();
+      setSupportOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, supportOpen]);
+
+  useEffect(() => {
+    if (!visible || !qrOpen) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      tapSelection();
+      setQrOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, qrOpen]);
+
+  useEffect(() => {
+    onFullScreen?.(avatarOpen || supportOpen);
+  }, [avatarOpen, supportOpen, onFullScreen]);
 
   useEffect(() => {
     getFilenameFormat().then(setFormat);
@@ -527,7 +785,7 @@ function SettingsScreen({ visible }: { visible: boolean }) {
   useEffect(() => {
     if (!isSupabaseConfigured) {
       setAuthReady(true);
-      return;
+      return undefined;
     }
     let active = true;
     const load = () => {
@@ -592,6 +850,54 @@ function SettingsScreen({ visible }: { visible: boolean }) {
     Linking.openURL('https://github.com/ejjays/nexstream').catch(
       () => undefined
     );
+  };
+
+  const openQr = (source: number, label: string, note?: string) => {
+    tapSelection();
+    setQr({ source, label, note });
+    setQrOpen(true);
+  };
+
+  const paySupport = (method: SupportMethod, amount: number | null) => {
+    if (method.kind === 'paypal') {
+      tapSelection();
+      const url = amount ? `${method.url}/${amount}PHP` : method.url;
+      Linking.openURL(url).catch(() => undefined);
+      return;
+    }
+    const note = amount
+      ? `Scan in ${method.label} to send ₱${amount}. Thank you for the support!`
+      : undefined;
+    // amount w/o preset card -> generate QR Ph dynamically
+    const build = QR_BUILDERS[method.id];
+    if (build && amount != null && method.amountQrs?.[amount] == null) {
+      tapSelection();
+      setQr({ value: build(amount), label: method.label, note });
+      setQrOpen(true);
+      return;
+    }
+    const source =
+      (amount != null ? method.amountQrs?.[amount] : undefined) ??
+      method.source;
+    openQr(source, method.label, note);
+  };
+
+  const openAvatarPicker = () => {
+    tapSelection();
+    setAvatarOpen(true);
+  };
+
+  const pickAvatar = (id: string) => {
+    const previous = account?.avatarUrl ?? null;
+    tapSuccess();
+    setAccount((prev) =>
+      prev ? { ...prev, avatarUrl: presetMarker(id) } : prev
+    );
+    setAvatarOpen(false);
+    setPresetAvatar(id).catch((err) => {
+      setAccount((prev) => (prev ? { ...prev, avatarUrl: previous } : prev));
+      setAuthError(messageOf(err));
+    });
   };
 
   const handleSignIn = async () => {
@@ -833,14 +1139,6 @@ function SettingsScreen({ visible }: { visible: boolean }) {
               iconSize={26}
             />
             <LinkRow
-              Icon={GitIcon}
-              label="Source code"
-              value="GitHub"
-              onPress={openSourceCode}
-              tile={false}
-              iconSize={26}
-            />
-            <LinkRow
               Icon={VersionIcon}
               label="Version"
               value="1.0.0"
@@ -849,6 +1147,106 @@ function SettingsScreen({ visible }: { visible: boolean }) {
               iconSize={24}
             />
           </Card>
+
+          <SectionLabel>Support</SectionLabel>
+          <Animated.ScrollView
+            ref={carouselRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            decelerationRate={0}
+            overScrollMode="never"
+            onScroll={onCarouselScroll}
+            scrollEventThrottle={16}
+          >
+            <Animated.View
+              style={[
+                { width: carouselCardW, marginRight: 12 },
+                supportCardStyle,
+              ]}
+            >
+              <Pressable
+                onPress={() => {
+                  tapSelection();
+                  setSupportOpen(true);
+                }}
+              >
+                <HeroLottieCard source={supportBg} minHeight={200}>
+                  <Text
+                    style={[
+                      tw`font-sans-bold text-[20px] leading-7 text-white`,
+                      textOutline,
+                    ]}
+                  >
+                    Support the build
+                  </Text>
+                  <Text
+                    style={[
+                      tw`mt-1.5 font-sans-medium text-[12px] text-white`,
+                      textOutline,
+                      {
+                        textShadowColor: 'rgba(0,0,0,0.9)',
+                        textShadowRadius: 6,
+                      },
+                    ]}
+                  >
+                    If it helped you, you can support the work behind it. 💙
+                  </Text>
+                </HeroLottieCard>
+              </Pressable>
+            </Animated.View>
+
+            <Animated.View style={[{ width: carouselCardW }, githubCardStyle]}>
+              <Pressable onPress={openSourceCode}>
+                <HeroLottieCard
+                  source={githubBg}
+                  bgColor="#241654"
+                  glow
+                  glowColor="#673AB7"
+                  minHeight={200}
+                  rightSlot={
+                    <LottieView
+                      key={activeCard === 1 ? 'star-active' : 'star-idle'}
+                      source={star}
+                      autoPlay
+                      loop
+                      renderMode="HARDWARE"
+                      style={{ width: 94, height: 94 }}
+                    />
+                  }
+                  bottomLeft={
+                    <Text
+                      style={[
+                        tw`font-sans text-[10px] text-white/50`,
+                        textOutline,
+                      ]}
+                    >
+                      Licensed under AGPLv3
+                    </Text>
+                  }
+                >
+                  <View style={tw`mb-2.5`}>
+                    <GithubIcon size={30} color="#ffffff" />
+                  </View>
+                  <Text
+                    style={[
+                      tw`font-sans-bold text-[20px] leading-7 text-white pr-18`,
+                      textOutline,
+                    ]}
+                  >
+                    Give a star on{'\n'}GitHub
+                  </Text>
+                  <Text
+                    style={[
+                      tw`mt-1.5 font-sans-medium text-[12px] text-white/85 pr-18`,
+                      textOutline,
+                    ]}
+                  >
+                    NexStream is fully free & open source
+                  </Text>
+                </HeroLottieCard>
+              </Pressable>
+            </Animated.View>
+          </Animated.ScrollView>
         </View>
       </ScrollView>
 
@@ -869,6 +1267,40 @@ function SettingsScreen({ visible }: { visible: boolean }) {
               setAccountOpen(false);
             }}
             onSignOut={() => setSignOutOpen(true)}
+            onEditAvatar={openAvatarPicker}
+          />
+        )}
+      </Animated.View>
+
+      <Animated.View
+        pointerEvents={avatarOpen ? 'auto' : 'none'}
+        style={[StyleSheet.absoluteFill, tw`bg-background`, avatarStyle]}
+      >
+        {avatarMounted && (
+          <AvatarPicker
+            categories={AVATAR_CATEGORIES}
+            current={account?.avatarUrl ?? null}
+            onPick={pickAvatar}
+            onBack={() => {
+              tapSelection();
+              setAvatarOpen(false);
+            }}
+          />
+        )}
+      </Animated.View>
+
+      <Animated.View
+        pointerEvents={supportOpen ? 'auto' : 'none'}
+        style={[StyleSheet.absoluteFill, tw`bg-background`, supportStyle]}
+      >
+        {supportMounted && (
+          <SupportPage
+            methods={SUPPORT_METHODS}
+            onPay={paySupport}
+            onBack={() => {
+              tapSelection();
+              setSupportOpen(false);
+            }}
           />
         )}
       </Animated.View>
@@ -998,6 +1430,27 @@ function SettingsScreen({ visible }: { visible: boolean }) {
           </Pressable>
         </View>
       </BottomSheet>
+
+      <Animated.View
+        pointerEvents={qrOpen ? 'auto' : 'none'}
+        style={[StyleSheet.absoluteFill, { backgroundColor: '#000' }, qrStyle]}
+      >
+        {qrMounted && qr ? (
+          <QrView
+            source={qr.source}
+            value={qr.value}
+            label={qr.label}
+            note={
+              qr.note ??
+              `Scan this in your ${qr.label} app to send a tip. Thank you for the support!`
+            }
+            onClose={() => {
+              tapSelection();
+              setQrOpen(false);
+            }}
+          />
+        ) : null}
+      </Animated.View>
     </Animated.View>
   );
 }
