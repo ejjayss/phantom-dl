@@ -126,7 +126,7 @@ export async function handleYoutubeTiktokInfo(
       };
       await setCachedInfo(cacheKey, fullInfo);
 
-      // JS already returned HD; only enhance via yt-dlp when opted in
+      // JS already returned HD; only enhance via yt-dlp when opted in // eslint-disable-line nexstream/nexstream-comments
       if (!isTikTok && process.env.YT_DLP_ENHANCE === '1')
         void runYtdlpEnhancement(
           cacheKey,
