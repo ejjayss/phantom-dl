@@ -14,7 +14,6 @@ import {
   Pressable,
   TextInput,
   Keyboard,
-  StyleSheet,
   type StyleProp,
   type ViewStyle,
   type ListRenderItem,
@@ -50,28 +49,41 @@ import {
   Play,
   Pause,
   X,
-  ImagePlus,
+  Plus,
 } from 'lucide-react-native';
-import { HeartIcon, SendIcon, GoogleIcon, CodeGlyph } from './icons';
-import Avatar from './Avatar';
-import BottomSheet from './sheets/BottomSheet';
-import Collapsible from './Collapsible';
+import {
+  HeartIcon,
+  SendIcon,
+  GoogleIcon,
+  CodeGlyph,
+  CameraIcon,
+  PhotosIcon,
+  GifIcon,
+  type IconProps,
+} from '../icons';
+import Avatar from '../Avatar';
+import BottomSheet from '../sheets/BottomSheet';
+import ImageFocusOverlay, { type FocusOrigin } from '../ImageFocusOverlay';
+import Collapsible from '../Collapsible';
 import GifPicker from './GifPicker';
-import { isGiphyConfigured } from '../lib/social/giphy';
+import { isGiphyConfigured } from '../../lib/social/giphy';
 import {
   pickCommentImage,
+  captureCommentImage,
   uploadCommentImage,
   withAspect,
   readAspect,
-} from '../lib/social/commentImage';
-import tw from '../lib/tw';
-import { useBlurOnKeyboardHide } from '../hooks/useKeyboard';
+} from '../../lib/social/commentImage';
+import tw from '../../lib/tw';
+import { useBlurOnKeyboardHide } from '../../hooks/useKeyboard';
 import {
   KeyboardChatScrollView,
   KeyboardStickyView,
+  KeyboardEvents,
+  useReanimatedKeyboardAnimation,
 } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { tapSelection, tapSuccess } from '../lib/haptics';
+import { tapSelection, tapSuccess } from '../../lib/haptics';
 import {
   listComments,
   cachedComments,
@@ -86,7 +98,7 @@ import {
   relativeTime,
   messageOf,
   type UpdateComment,
-} from '../lib/social/updates';
+} from '../../lib/social/updates';
 
 const THREAD = '#313847';
 const PANEL_BG = '#080d1a';
@@ -103,7 +115,6 @@ const INITIAL_REPLIES = 3;
 const REPLY_STEP = 10;
 const ROOT_BATCH = 12;
 const HIGHLIGHT_MS = 1600;
-const DIM_SCRIM = 0.7;
 const GIF_MAX_H = 280;
 const BADGE = 18;
 
@@ -152,6 +163,76 @@ function ThreadCurve({
   );
 }
 
+function ThreadEndDot() {
+  const pulse = useSharedValue(0);
+  useEffect(() => {
+    pulse.value = withRepeat(
+      withTiming(1, { duration: 1600, easing: Easing.out(Easing.quad) }),
+      -1,
+      false
+    );
+  }, [pulse]);
+  const pingStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(pulse.value, [0, 1], [0.45, 0]),
+    transform: [{ scale: interpolate(pulse.value, [0, 1], [1, 2.6]) }],
+  }));
+  const dot = { width: 8, height: 8, borderRadius: 4, backgroundColor: CYAN };
+  return (
+    <View style={[tw`items-center justify-center`, { width: 8, height: 8 }]}>
+      <Animated.View
+        pointerEvents="none"
+        style={[{ position: 'absolute' }, dot, pingStyle]}
+      />
+      <View style={dot} />
+    </View>
+  );
+}
+
+function AttachTile({
+  Icon,
+  label,
+  onPress,
+}: {
+  Icon: (props: IconProps) => ReactNode;
+  label: string;
+  onPress: () => void;
+}) {
+  const scale = useSharedValue(1);
+  const style = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+  return (
+    <Pressable
+      onPress={onPress}
+      onPressIn={() => {
+        scale.value = withTiming(0.94, { duration: 90 });
+      }}
+      onPressOut={() => {
+        scale.value = withTiming(1, { duration: 150 });
+      }}
+      android_ripple={null}
+      style={tw`flex-1`}
+    >
+      <Animated.View
+        style={[
+          tw`items-center justify-center`,
+          {
+            borderRadius: 26,
+            paddingVertical: 26,
+            backgroundColor: '#161d33',
+          },
+          style,
+        ]}
+      >
+        <Icon size={26} color="#e2e8f0" />
+        <Text style={tw`mt-3 font-sans-medium text-[14px] text-slate-200`}>
+          {label}
+        </Text>
+      </Animated.View>
+    </Pressable>
+  );
+}
+
 function NewGlow({
   active,
   top = -10,
@@ -191,34 +272,6 @@ function NewGlow({
         />
       ) : null}
       {children}
-    </View>
-  );
-}
-
-function DimWrap({
-  shouldDim,
-  children,
-}: {
-  shouldDim: boolean;
-  children: ReactNode;
-}) {
-  const dim = useDerivedValue(() =>
-    withTiming(shouldDim ? DIM_SCRIM : 0, { duration: 200 })
-  );
-  const scrimStyle = useAnimatedStyle(() => ({ opacity: dim.value }));
-  return (
-    <View>
-      {children}
-      {shouldDim ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            { backgroundColor: PANEL_BG },
-            scrimStyle,
-          ]}
-        />
-      ) : null}
     </View>
   );
 }
@@ -375,14 +428,52 @@ function CommentGif({ uri, width }: { uri: string; width: number }) {
   );
 }
 
-function CommentImage({ uri, width }: { uri: string; width: number }) {
+function FocusOverlay({
+  state,
+  onClose,
+}: {
+  state: { uri: string; aspect: number; origin: FocusOrigin } | null;
+  onClose: () => void;
+}) {
+  return (
+    <ImageFocusOverlay
+      uri={state?.uri ?? null}
+      origin={state?.origin ?? null}
+      aspect={state?.aspect ?? 1}
+      onClose={onClose}
+    />
+  );
+}
+
+function CommentImage({
+  uri,
+  width,
+  onOpen,
+}: {
+  uri: string;
+  width: number;
+  onOpen: (uri: string, aspect: number, origin: FocusOrigin) => void;
+}) {
   const [aspect, setAspect] = useState(() => readAspect(uri) ?? 1.4);
+  const boxRef = useRef<View>(null);
   const natural = width / aspect;
   const boxH = Math.min(natural, GIF_MAX_H);
   const boxW = boxH < natural ? boxH * aspect : width;
+  const press = () => {
+    boxRef.current?.measureInWindow(
+      (originX, originY, measuredW, measuredH) => {
+        onOpen(uri, aspect, {
+          x: originX,
+          y: originY,
+          width: measuredW,
+          height: measuredH,
+        });
+      }
+    );
+  };
   return (
     <View style={tw`mt-2 pl-2.5`}>
-      <View style={{ width: boxW }}>
+      <Pressable ref={boxRef} onPress={press} style={{ width: boxW }}>
         <Image
           source={{ uri }}
           onLoad={(event) => {
@@ -397,7 +488,7 @@ function CommentImage({ uri, width }: { uri: string; width: number }) {
           }}
           contentFit="cover"
         />
-      </View>
+      </Pressable>
     </View>
   );
 }
@@ -494,6 +585,7 @@ const CommentRow = memo(function CommentRow({
   onToggleLike,
   onReply,
   onOptions,
+  onImageOpen,
   hasLine,
   expanded,
   highlighted,
@@ -502,6 +594,7 @@ const CommentRow = memo(function CommentRow({
   onToggleLike: (comment: UpdateComment) => void;
   onReply: (comment: UpdateComment, rowScreenBottom?: number) => void;
   onOptions: (comment: UpdateComment) => void;
+  onImageOpen: (uri: string, aspect: number, origin: FocusOrigin) => void;
   hasLine: boolean;
   expanded: boolean;
   highlighted: boolean;
@@ -582,7 +675,11 @@ const CommentRow = memo(function CommentRow({
           <CommentGif uri={comment.gifUrl} width={220} />
         ) : null}
         {comment.imageUrl ? (
-          <CommentImage uri={comment.imageUrl} width={220} />
+          <CommentImage
+            uri={comment.imageUrl}
+            width={220}
+            onOpen={onImageOpen}
+          />
         ) : null}
         <Pressable
           onPress={() =>
@@ -608,6 +705,7 @@ const ReplyRow = memo(function ReplyRow({
   onToggleLike,
   onReply,
   onOptions,
+  onImageOpen,
   highlighted,
 }: {
   comment: UpdateComment;
@@ -615,6 +713,7 @@ const ReplyRow = memo(function ReplyRow({
   onToggleLike: (comment: UpdateComment) => void;
   onReply: (comment: UpdateComment, rowScreenBottom?: number) => void;
   onOptions: (comment: UpdateComment) => void;
+  onImageOpen: (uri: string, aspect: number, origin: FocusOrigin) => void;
   highlighted: boolean;
 }) {
   const rowRef = useRef<View>(null);
@@ -688,7 +787,11 @@ const ReplyRow = memo(function ReplyRow({
             <CommentGif uri={comment.gifUrl} width={180} />
           ) : null}
           {comment.imageUrl ? (
-            <CommentImage uri={comment.imageUrl} width={180} />
+            <CommentImage
+              uri={comment.imageUrl}
+              width={180}
+              onOpen={onImageOpen}
+            />
           ) : null}
           <Pressable
             onPress={() =>
@@ -756,6 +859,12 @@ export default function CommentsPanel({
   const [ready, setReady] = useState(false);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [gifOpen, setGifOpen] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [focusImage, setFocusImage] = useState<{
+    uri: string;
+    aspect: number;
+    origin: FocusOrigin;
+  } | null>(null);
   const [pendingGif, setPendingGif] = useState<string | null>(null);
   const [pendingImage, setPendingImage] = useState<string | null>(null);
   const insets = useSafeAreaInsets();
@@ -769,23 +878,31 @@ export default function CommentsPanel({
   const commentsTop = useRef(0);
   const svTop = useRef(0);
   const scrollTop = useSharedValue(0);
+  const kbHeight = useRef(0);
+  const pendingReplyBottom = useRef<number | null>(null);
 
   // keyboardChatScrollView lifts content via native contentInset sim, layout
   // stays static - avoids per-frame layout/composite cost on the heavy list.
   // composerExtra = live composer height, so content clears it.
   const composerExtra = useSharedValue(0);
+  const { progress: kbProgress } = useReanimatedKeyboardAnimation();
+  // only reserve composer clearance while the keyboard is up - keeps a tight
+  // bottom (no huge gap after the last comment) when it's down.
+  const extraPadding = useDerivedValue(
+    () => composerExtra.value * kbProgress.value
+  );
   const renderScrollComponent = useCallback(
     (props: ScrollViewProps) => (
       <KeyboardChatScrollView
         {...props}
         automaticallyAdjustContentInsets={false}
         contentInsetAdjustmentBehavior="never"
-        keyboardLiftBehavior="always"
+        keyboardLiftBehavior="never"
         offset={insets.bottom}
-        extraContentPadding={composerExtra}
+        extraContentPadding={extraPadding}
       />
     ),
-    [insets.bottom, composerExtra]
+    [insets.bottom, extraPadding]
   );
 
   const barMetaStyle = useAnimatedStyle(() => ({
@@ -883,6 +1000,36 @@ export default function CommentsPanel({
     },
     [scrollRef]
   );
+
+  /* place the pending reply target's bottom just above the composer, using the ..real keyboard height. only scroll down so comment never drops off-top. */
+  const flushReplyScroll = useCallback(
+    (kb: number) => {
+      const contentBottom = pendingReplyBottom.current;
+      if (contentBottom == null || scrollH.current === 0) return;
+      pendingReplyBottom.current = null;
+      const visibleAbove = scrollH.current - kb;
+      const target = Math.max(0, contentBottom - visibleAbove - 25);
+      if (target > scrollTop.value) smoothScrollTo(target);
+    },
+    [smoothScrollTo, scrollTop]
+  );
+
+  useEffect(() => {
+    const onShow = (event: { height: number }) => {
+      kbHeight.current = event.height;
+      flushReplyScroll(event.height);
+    };
+    const willShow = KeyboardEvents.addListener('keyboardWillShow', onShow);
+    const didShow = KeyboardEvents.addListener('keyboardDidShow', onShow);
+    const willHide = KeyboardEvents.addListener('keyboardWillHide', () => {
+      kbHeight.current = 0;
+    });
+    return () => {
+      willShow.remove();
+      didShow.remove();
+      willHide.remove();
+    };
+  }, [flushReplyScroll]);
 
   useEffect(() => {
     if (!focusCommentId) {
@@ -1076,6 +1223,14 @@ export default function CommentsPanel({
     }));
   }, []);
 
+  const openImageFocus = useCallback(
+    (uri: string, aspect: number, origin: FocusOrigin) => {
+      tapSelection();
+      setFocusImage({ uri, aspect, origin });
+    },
+    []
+  );
+
   const startReply = useCallback(
     (comment: UpdateComment, rowScreenBottom = -1) => {
       setEditTarget(null);
@@ -1086,14 +1241,14 @@ export default function CommentsPanel({
       setReplyTarget({ id: rootId, handle });
       setInput(`${handle} `);
       requestAnimationFrame(() => inputRef.current?.focus());
-      // one-time nudge so the tapped comment sits in the upper third - it stays
-      // visible once the panel slides up. only scroll down, never up.
+      // sit the tapped comment's row (incl. its Reply button, not its replies)
+      // just above the composer once the keyboard is up.
       if (rowScreenBottom < 0 || scrollH.current === 0) return;
-      const contentBottom = rowScreenBottom - svTop.current + scrollTop.value;
-      const target = Math.max(0, contentBottom - scrollH.current * 0.35);
-      if (target > scrollTop.value) smoothScrollTo(target);
+      pendingReplyBottom.current =
+        rowScreenBottom - svTop.current + scrollTop.value;
+      if (kbHeight.current > 0) flushReplyScroll(kbHeight.current);
     },
-    [smoothScrollTo, scrollTop]
+    [flushReplyScroll, scrollTop]
   );
 
   const startEdit = (comment: UpdateComment) => {
@@ -1115,6 +1270,15 @@ export default function CommentsPanel({
     if (picked) {
       pendingImageAspect.current = picked.aspect;
       setPendingImage(picked.uri);
+    }
+  };
+
+  const attachCamera = async () => {
+    setPendingGif(null);
+    const captured = await captureCommentImage();
+    if (captured) {
+      pendingImageAspect.current = captured.aspect;
+      setPendingImage(captured.uri);
     }
   };
 
@@ -1162,7 +1326,7 @@ export default function CommentsPanel({
       const replies = repliesFor(root.id);
       const hasReplies = replies.length > 0;
       const isOpen = !!expanded[root.id];
-      /*
+      /**
        * once a thread is toggled its key exists here; keep that thread's reply
        * Collapsible mounted so expand & collapse both animate, while
        * never-opened threads still skip mounting reply rows.
@@ -1182,13 +1346,14 @@ export default function CommentsPanel({
           }}
           style={tw`mb-9`}
         >
-          <DimWrap shouldDim={!!replyTarget && replyTarget.id !== root.id}>
+          <>
             <NewGlow active={rootNew || rootFocused}>
               <CommentRow
                 comment={root}
                 onToggleLike={toggleLike}
                 onReply={startReply}
                 onOptions={setOptions}
+                onImageOpen={openImageFocus}
                 hasLine={hasReplies}
                 expanded={isOpen}
                 highlighted={rootNew}
@@ -1243,6 +1408,7 @@ export default function CommentsPanel({
                         onToggleLike={toggleLike}
                         onReply={startReply}
                         onOptions={setOptions}
+                        onImageOpen={openImageFocus}
                         highlighted={replyNew}
                       />
                     </NewGlow>
@@ -1260,12 +1426,14 @@ export default function CommentsPanel({
                           position: 'absolute',
                           left: 20,
                           top: 0,
-                          height: 30,
+                          height: 28,
                           width: 2,
                           backgroundColor: THREAD,
                         }}
                       />
-                      <ThreadCurve top={24} />
+                      <View style={{ position: 'absolute', left: 17, top: 24 }}>
+                        <ThreadEndDot />
+                      </View>
                     </View>
                     <View style={tw`flex-row items-center pt-5`}>
                       <ChevronDown
@@ -1338,7 +1506,7 @@ export default function CommentsPanel({
                 </View>
               </View>
             ) : null}
-          </DimWrap>
+          </>
         </Animated.View>
       );
     },
@@ -1352,6 +1520,7 @@ export default function CommentsPanel({
       startReply,
       toggleReplies,
       loadMoreReplies,
+      openImageFocus,
     ]
   );
 
@@ -1464,7 +1633,6 @@ export default function CommentsPanel({
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           initialNumToRender={ROOT_BATCH}
-          removeClippedSubviews
           windowSize={7}
           maxToRenderPerBatch={6}
           onLayout={(event) => {
@@ -1613,26 +1781,19 @@ export default function CommentsPanel({
                 </View>
                 {!editTarget ? (
                   <Pressable
-                    onPress={() => void attachImage()}
+                    onPress={() => {
+                      tapSelection();
+                      if (isGiphyConfigured) setAttachOpen(true);
+                      else void attachImage();
+                    }}
                     hitSlop={8}
                     style={tw`mr-2`}
                   >
-                    <ImagePlus
-                      size={22}
+                    <Plus
+                      size={24}
                       color="rgba(255,255,255,0.7)"
                       strokeWidth={2}
                     />
-                  </Pressable>
-                ) : null}
-                {!editTarget && isGiphyConfigured ? (
-                  <Pressable
-                    onPress={() => setGifOpen(true)}
-                    hitSlop={8}
-                    style={tw`mr-2 rounded-md border border-white/25 px-1.5 py-0.5`}
-                  >
-                    <Text style={tw`font-sans-bold text-[12px] text-white/70`}>
-                      GIF
-                    </Text>
                   </Pressable>
                 ) : null}
                 <Pressable
@@ -1708,6 +1869,42 @@ export default function CommentsPanel({
         ) : null}
       </BottomSheet>
 
+      <BottomSheet
+        open={attachOpen}
+        onClose={() => setAttachOpen(false)}
+        restRatio={0.3}
+        background="stars"
+        bgColor="#0b1024"
+        border="subtle"
+      >
+        <View style={[tw`flex-row pt-1`, { gap: 10 }]}>
+          <AttachTile
+            Icon={PhotosIcon}
+            label="Photos"
+            onPress={() => {
+              setAttachOpen(false);
+              void attachImage();
+            }}
+          />
+          <AttachTile
+            Icon={CameraIcon}
+            label="Camera"
+            onPress={() => {
+              setAttachOpen(false);
+              void attachCamera();
+            }}
+          />
+          <AttachTile
+            Icon={GifIcon}
+            label="GIF"
+            onPress={() => {
+              setAttachOpen(false);
+              setGifOpen(true);
+            }}
+          />
+        </View>
+      </BottomSheet>
+
       <GifPicker
         open={gifOpen}
         onClose={() => setGifOpen(false)}
@@ -1716,6 +1913,8 @@ export default function CommentsPanel({
           setPendingGif(withAspect(url, aspect));
         }}
       />
+
+      <FocusOverlay state={focusImage} onClose={() => setFocusImage(null)} />
     </View>
   );
 }
