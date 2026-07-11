@@ -19,6 +19,9 @@ export interface Format {
   hlsAudioUrl?: string;
   hlsKeepAlive?: boolean;
   noTranscode?: boolean;
+  // synthetic audio option: source url is a muxed video whose audio track is
+  // demuxed out (-vn -c:a copy) rather than downloaded as-is.
+  audioDemux?: boolean;
 }
 
 export interface VideoInfo {
@@ -39,6 +42,8 @@ export interface VideoInfo {
   isFullData: boolean;
   metascraper?: { title?: string };
   downloadHeaders?: Record<string, string>;
+  // 30s clip url for on-device preview playback (spotify tracks)
+  previewUrl?: string;
 }
 
 export interface ExtractorOptions {
