@@ -5,6 +5,10 @@ on:
     - cron: '0 * * * *'  # runs every hour
   workflow_dispatch:
 
+permissions:
+  contents: read
+  checks: write
+
 env:
   NODE_VERSION: 24
   CACHE_KEY: v3-root
@@ -51,3 +55,13 @@ jobs:
         run: |
           cd mobile
           VITEST_INCLUDE_LIVE=1 npx vitest run tests/live
+
+      - name: Publish test report
+        if: always()
+        continue-on-error: true
+        uses: dorny/test-reporter@v3
+        with:
+          name: "Test Report: Live Extractor Health"
+          path: mobile/test-results.xml
+          reporter: jest-junit
+          use-actions-summary: false
