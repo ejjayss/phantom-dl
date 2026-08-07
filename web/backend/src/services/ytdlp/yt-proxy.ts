@@ -1,3 +1,4 @@
+import { isHost } from '../../utils/network/host.util.js';
 import {
   ProxyAgent,
   Agent,
@@ -12,8 +13,8 @@ export const YT_PROXY = process.env.YT_PROXY?.trim() || '';
 const PROXY_ALL = process.env.YT_PROXY_ALL === '1';
 
 export function isYouTubeUrl(url?: string): boolean {
-  if (!url) return false;
-  return url.includes('youtube.com') || url.includes('youtu.be');
+  if (typeof url !== 'string' || !url) return false;
+  return isHost(url, 'youtube.com') || isHost(url, 'youtu.be');
 }
 
 export function shouldProxyUrl(url?: string): boolean {
