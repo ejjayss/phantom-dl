@@ -1,5 +1,6 @@
 import metascraper from 'metascraper';
 import { logger } from '../infra/logger.util.js';
+import { isSupportedUrl } from '../network/validation.util.js';
 import metascraperAuthor from 'metascraper-author';
 import metascraperDescription from 'metascraper-description';
 import metascraperImage from 'metascraper-image';
@@ -12,8 +13,9 @@ import metascraperSpotify from 'metascraper-spotify';
 import metascraperInstagram from 'metascraper-instagram';
 import metascraperTiktok from 'metascraper-tiktok';
 import metascraperSoundcloud from 'metascraper-soundcloud';
-import got, { Got } from 'got';
+import got, { Got, type Options as GotOptions } from 'got';
 import { isHost } from '../network/host.util.js';
+import { assertPublicTarget, ssrfLookup } from '../network/security.util.js';
 
 const scraper = metascraper([
   metascraperAuthor(),
@@ -134,6 +136,9 @@ export async function fetchMetadata(
       fetchUrl = targetUrl.replace('www.instagram.com', 'm.instagram.com');
     }
 
+    if (!isSupportedUrl(fetchUrl)) return null;
+    assertPublicTarget(new URL(fetchUrl));
+
     // set sneaky headers
     const isYouTube =
       isHost(targetUrl, 'youtube.com') || isHost(targetUrl, 'youtu.be');
@@ -157,6 +162,7 @@ export async function fetchMetadata(
       timeout: 5000,
       retry: 1,
       followRedirect: true,
+      lookup: ssrfLookup as unknown as GotOptions['lookup'],
     });
 
     const html = response.body;
