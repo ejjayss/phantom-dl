@@ -1,11 +1,11 @@
 <p align="center">
-  <a href="https://github.com/ejjays/phantom">
+  <a href="https://github.com/ejjayss/phantom-dl">
     <img width="1400" height="460" alt="Cyan Phantom" src="mobile/assets/phantom-hero.svg" />
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ejjays/phantom/actions/workflows/ci.yml"><img src="https://github.com/ejjays/phantom/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/ejjayss/phantom-dl/actions/workflows/ci.yml"><img src="https://github.com/ejjayss/phantom-dl/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://app.deepsource.com/gh/ejjays/phantom-dl/"><img src="https://app.deepsource.com/gh/ejjays/phantom-dl.svg/?label=active+issues&show_trend=true&token=AjSUM1LGBlY2Uzo6_spxrx9Q" alt="DeepSource" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%2FApache%202.0-green?style=flat" alt="License: MIT/Apache 2.0" /></a>
 </p>
@@ -78,7 +78,7 @@ Phantom is hand-built pure-JS extractors that download 4K+ video and audio. It p
 
 ```bash
 # Prerequisites: Node 22+, ffmpeg, Redis (yt-dlp optional - deep-scan fallback only)
-git clone https://github.com/ejjays/phantom.git
+git clone https://github.com/ejjayss/phantom-dl.git
 cd phantom
 
 npm install              # root tooling (husky, prettier)
