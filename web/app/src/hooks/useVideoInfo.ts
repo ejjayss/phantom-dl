@@ -43,7 +43,10 @@ const _handleFetchError = async (response: Response) => {
   } catch (_e) {
     /* ignore */
   }
-  throw new Error(`${errorMsg} (${response.status})`);
+  // a platform-written 4xx reason reads worse with the code glued on
+  throw new Error(
+    response.status < 500 ? errorMsg : `${errorMsg} (${response.status})`
+  );
 };
 
 export const useVideoInfo = () => {
@@ -64,6 +67,7 @@ export const useVideoInfo = () => {
     (state) => state.setSessionStartTime
   );
   const setLoading = useAppStore((state) => state.setLoading);
+  const setFailWith = useAppStore((state) => state.failWith);
   const setError = useAppStore((state) => state.setError);
   const setSelectedFormat = useAppStore((state) => state.setSelectedFormat);
   const setPlayerData = useAppStore((state) => state.setPlayerData);
@@ -251,7 +255,7 @@ export const useVideoInfo = () => {
             });
         }
       } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : String(err));
+        setFailWith(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
@@ -267,6 +271,7 @@ export const useVideoInfo = () => {
       setDesktopLogs,
       setLoading,
       setError,
+      setFailWith,
       setVideoData,
       setIsPickerOpen,
       setDownloadStarted,

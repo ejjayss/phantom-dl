@@ -15,6 +15,7 @@ import { createFacebookExtractor } from '../facebook/index.js';
 import { createThreadsExtractor } from '../threads/index.js';
 import { createTikTokExtractor } from '../tiktok.js';
 import { createInstagramExtractor } from '../instagram/index.js';
+import { createTumblrExtractor } from '../tumblr.js';
 
 interface Route {
   /** stable platform id - metrics/logging key, also exposed via getRouteName() */
@@ -85,6 +86,7 @@ const ROUTES: Route[] = [
     domains: ['instagram.com'],
     create: createInstagramExtractor,
   },
+  { name: 'tumblr', domains: ['tumblr.com'], create: createTumblrExtractor },
 ];
 
 function routeFor(url: string): Route | undefined {

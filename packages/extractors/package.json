@@ -109,6 +109,10 @@
       "types": "./dist/instagram/*.d.ts",
       "import": "./dist/instagram/*.js"
     },
+    "./tumblr": {
+      "types": "./dist/tumblr.d.ts",
+      "import": "./dist/tumblr.js"
+    },
     "./spotify": {
       "types": "./dist/spotify.d.ts",
       "import": "./dist/spotify.js"

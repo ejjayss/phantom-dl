@@ -25,6 +25,7 @@ describe('getExtractor routing', () => {
     'https://fb.watch/abc',
     'https://www.threads.com/@u/post/1',
     'https://www.tiktok.com/@u/video/1',
+    'https://www.tumblr.com/blog/123456789012345678',
   ])('routes %s to an extractor', (url) => {
     expect(getExtractor(url, env)).not.toBeNull();
   });

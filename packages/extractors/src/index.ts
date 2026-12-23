@@ -43,6 +43,7 @@ export { createFacebookExtractor } from './facebook/index.js';
 export { createThreadsExtractor } from './threads/index.js';
 export { createTikTokExtractor, parseUniversalData } from './tiktok.js';
 export { createInstagramExtractor } from './instagram/index.js';
+export { createTumblrExtractor } from './tumblr.js';
 export {
   extractShortcode as extractInstagramShortcode,
   shortcodeToMediaId as instagramShortcodeToMediaId,

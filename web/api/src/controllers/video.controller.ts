@@ -14,6 +14,7 @@ import {
 } from '../utils/network/validation.util.js';
 import { pipeWebStream } from '../utils/network/proxy.util.js';
 import { ResolveTimeoutError } from '../utils/errors.js';
+import { ExtractorError } from '@phantom/extractors';
 import { verifyProxyParams } from '../utils/network/secrets.util.js';
 import { recordFailure } from '../utils/infra/metrics.util.js';
 import {
@@ -128,9 +129,17 @@ export const getVideoInformation = async (
   } catch (error: unknown) {
     const isTimeout = error instanceof ResolveTimeoutError;
     recordFailure('info');
+    if (clientId) removeClient(clientId);
+    if (error instanceof ExtractorError) {
+      // platform said why (login, private, removed) - show it, don't 500
+      logger.info('[VideoInfo] Expected failure:', error.message);
+      if (!error.expected) Sentry.captureException(error);
+      if (!res.headersSent)
+        res.status(422).json({ error: error.message });
+      return;
+    }
     logger.error('[VideoInfo] Error:', (error as Error).message);
     if (!isTimeout) Sentry.captureException(error);
-    if (clientId) removeClient(clientId);
     if (!res.headersSent)
       res.status(isTimeout ? 504 : 500).json({
         error: isTimeout

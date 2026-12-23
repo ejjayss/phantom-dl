@@ -1,4 +1,5 @@
 import { logExtractionSteps } from '../../utils/api/controller.util.js';
+import { ExtractorError } from '@phantom/extractors';
 import { logger } from '../../utils/infra/logger.util.js';
 import { getVideoInfo } from '../ytdlp.service.js';
 import { saveToBrain } from '../spotify.service.js';
@@ -24,6 +25,7 @@ export async function fetchMediaInfo(
     clientId
   ).catch((error: unknown) => {
     logger.error('[VideoInfo] Extraction failed:', (error as Error).message);
+    if (error instanceof ExtractorError) throw error;
     return null;
   });
 

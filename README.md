@@ -69,6 +69,7 @@ Phantom is hand-built pure-JS extractors that download 4K+ video and audio. It p
 | <img src="web/site/public/logos/pinterest.svg" alt="Pinterest logo" width="26"> | [Pinterest](https://www.pinterest.com) | ✅ | ✅ | ✅ | ✅ | ✅ | video pins + photos |
 | <img src="web/site/public/logos/twitch.svg" alt="Twitch logo" width="24"> | [Twitch](https://www.twitch.tv) | ✅ | ✅ | ✅ | ❌ | ➖ | clips, hls only |
 | <img src="web/site/public/logos/snapchat.svg" alt="Snapchat logo" width="26"> | [Snapchat](https://www.snapchat.com) | ✅ | ✅ | ✅ | ✅ | ➖ | spotlight videos + t.snapchat.com shorts |
+| Tumblr | [Tumblr](https://www.tumblr.com) | ✅ | ✅ | ✅ | ❌ | ➖ | public video posts |
 
 ---
 

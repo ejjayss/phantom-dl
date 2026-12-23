@@ -1,5 +1,6 @@
 import { isHost } from '../../utils/network/host.util.js';
 import fs from 'node:fs';
+import { ExtractorError } from '@phantom/extractors';
 import { logger } from '../../utils/infra/logger.util.js';
 import { sendEvent } from '../../utils/network/sse.util.js';
 import { VideoInfo, Format } from '../../types/index.js';
@@ -377,7 +378,8 @@ const _handleHasHD = (
         formatItem.isAudio || formatItem.resolution === 'Audio'
     );
 
-  if (!hasHD && !isFbStory && !hasPhoto && !isAudioOnly) {
+  const isTumblr = platform === 'Tumblr';
+  if (!hasHD && !isFbStory && !hasPhoto && !isAudioOnly && !isTumblr) {
     logger.info(
       `[Metadata] Engine: Pure-JS | Platform: ${platform} | URL: ${targetUrl} (SD only, falling back to yt-dlp for HD)`
     );
@@ -402,7 +404,9 @@ export async function handleSocialJSInfo(
             isHost(targetUrl, 'biliintl.com') ||
             isHost(targetUrl, 'bili.im')
           ? 'Bilibili'
-          : 'Social';
+          : isHost(targetUrl, 'tumblr.com')
+            ? 'Tumblr'
+            : 'Social';
 
   try {
     const rawCookie = extractCookiesFromFile(cookieArgs);
@@ -413,6 +417,11 @@ export async function handleSocialJSInfo(
       cookie: rawCookie,
       onProgress,
     })) as VideoInfo;
+
+    if (platform === 'Tumblr' && jsInfo?.formats?.length) {
+      await setCachedInfo(cacheKey, jsInfo);
+      return jsInfo;
+    }
 
     // metascraper may win; await real js
     let resolved = jsInfo;
@@ -434,6 +443,8 @@ export async function handleSocialJSInfo(
       }
     }
   } catch (error: unknown) {
+    // expected (login/private/removed) is the answer: don't waste a yt-dlp retry
+    if (error instanceof ExtractorError && error.expected) throw error;
     const err = error as Error;
     logger.warn(
       `[Metadata] Engine: Pure-JS | Platform: ${platform} | URL: ${targetUrl} (Failed: ${err.message})`

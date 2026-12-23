@@ -115,13 +115,19 @@ export const PLATFORMS: readonly Platform[] = [
     caps: { video: 'yes', audio: 'yes', image: 'na' },
     note: 'spotlight videos, t.snapchat.com short links',
   },
+  {
+    id: 'tumblr',
+    name: 'Tumblr',
+    caps: { video: 'yes', audio: 'no', image: 'na' },
+    note: 'public video posts',
+  },
 ];
 
 export const PLATFORM_NAMES = PLATFORMS.map((platform) => platform.name);
 
 export const FEATURE_LIST = [
   'Your phone is the engine',
-  '16 platforms, one paste box',
+  '17 platforms, one paste box',
   'Full-bandwidth chunking',
   'Up to 8K - or just the audio',
   'Straight to your gallery',

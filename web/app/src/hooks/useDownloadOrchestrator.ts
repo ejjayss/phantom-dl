@@ -99,6 +99,7 @@ export const useDownloadOrchestrator = () => {
   const setDownloadStarted = useAppStore((state) => state.setDownloadStarted);
   const setLoading = useAppStore((state) => state.setLoading);
   const setError = useAppStore((state) => state.setError);
+  const setFailWith = useAppStore((state) => state.failWith);
   const setVideoTitle = useAppStore((state) => state.setVideoTitle);
   const lastDownloadRef = useRef(0);
 
@@ -119,12 +120,7 @@ export const useDownloadOrchestrator = () => {
         onLog: (msg: string) =>
           setDesktopLogs((prev: string[]) => [...prev, msg].slice(-500)),
         onError: (err: unknown): void => {
-          if (err instanceof Error) {
-            setError(err.message);
-          } else {
-            setError(String(err));
-          }
-          setLoading(false);
+          setFailWith(err instanceof Error ? err.message : String(err));
         },
         onComplete: () => {
           setProgress(100);
@@ -143,6 +139,7 @@ export const useDownloadOrchestrator = () => {
       setPendingSubStatuses,
       setDesktopLogs,
       setError,
+      setFailWith,
       setLoading,
     ]
   );
@@ -226,12 +223,9 @@ export const useDownloadOrchestrator = () => {
 
       const serverBytes = Number(selectedOption?.filesize) || 0;
       if (serverBytes > EME_HARD_CAP_BYTES) {
-        setError(
+        setFailWith(
           'This file is too large to process on the server. Try a lower resolution.'
         );
-        setLoading(false);
-        setStatus('idle');
-        setDownloadStarted(false);
         return;
       }
 

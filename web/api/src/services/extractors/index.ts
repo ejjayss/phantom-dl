@@ -234,6 +234,8 @@ export async function getInfo(
         if (error.retryable) recordFailure(`extract:${label}:retryable`);
         if (error.expected) recordFailure(`extract:${label}:expected`);
         if (error.emptyParse) recordFailure(`extract:${label}:empty-parse`);
+        // a definitive answer beats a metadata-only partial the UI can't act on
+        if (error.expected) throw error;
       }
       Sentry.captureException(error);
       return null;

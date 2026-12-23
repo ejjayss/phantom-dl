@@ -50,7 +50,7 @@ never share credentials.
 
 ported so far: `x`, `bluesky`, `vimeo`, `dailymotion`, `pinterest`,
 `reddit`, `snapchat`, `twitch`, `soundcloud`, `bilibili`, `facebook`,
-`threads`, `tiktok`, `instagram` - 14 platforms. each one runs its output
+`threads`, `tiktok`, `instagram`, `tumblr` - 15 platforms. each one runs its output
 through `normalizeTitle`/`normalizeArtist` (vendored from
 `social.service.ts`) before returning, so titles/uploaders match what the
 app shows - not just raw platform data.

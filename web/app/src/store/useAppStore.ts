@@ -31,6 +31,7 @@ export interface AppState {
   setUrl: (url: string) => void;
   setLoading: (loading: boolean) => void;
   setError: (error: string) => void;
+  failWith: (message: string) => void;
   setSelectedFormat: (format: string) => void;
   setVideoTitle: (title: string) => void;
   setShowPlayer: (show: boolean) => void;
@@ -100,6 +101,21 @@ export const useAppStore = create<AppState>()(
     setUrl: (url) => set({ url }),
     setLoading: (loading) => set({ loading }),
     setError: (error) => set({ error }),
+    failWith: (message) =>
+      set({
+        error: message,
+        status: 'error',
+        progress: 0,
+        targetProgress: 0,
+        subStatus: '',
+        pendingSubStatuses: [],
+        emePhase: null,
+        emeProgress: 0,
+        emeBytes: null,
+        loading: false,
+        isPickerOpen: false,
+        downloadStarted: false,
+      }),
     setSelectedFormat: (selectedFormat) => set({ selectedFormat }),
     setVideoTitle: (videoTitle) => set({ videoTitle }),
     setShowPlayer: (showPlayer) => set({ showPlayer }),
